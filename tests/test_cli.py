@@ -31,33 +31,21 @@ def test_version_command_prints_the_package_version() -> None:
     assert result.stdout.strip() == __version__ == pyproject["project"]["version"]
 
 
-def test_check_on_a_clean_mm_file_prints_nothing_and_exits_zero() -> None:
-    """A file that reads with no warnings at all produces no output, and succeeds."""
-    result = runner.invoke(app, ["check", str(MM_FIXTURES / "worked-example.mm")])
-    assert result.exit_code == 0
-    assert result.stdout == ""
+def test_ink_check_refuses_a_mm_file() -> None:
+    """`jiyuu ink check` works on `.ink` files only; a `.mm` file's own problems are left
+    to `jiyuu open` and `jiyuu export` to report."""
+    path = MM_FIXTURES / "worked-example.mm"
+    result = runner.invoke(app, ["ink", "check", str(path)])
+    assert result.exit_code == 2
+    assert f"{path}: jiyuu ink takes a .ink file" in result.stderr
 
 
-def test_check_on_a_file_with_warnings_prints_them_but_still_exits_zero() -> None:
-    """Warnings alone, for a file that still read into a map, do not fail the command."""
-    result = runner.invoke(app, ["check", str(MM_FIXTURES / "freeplane-extras.mm")])
-    assert result.exit_code == 0
-    assert result.stdout.strip() != ""
-
-
-def test_check_on_an_unreadable_file_exits_non_zero() -> None:
-    """A file that cannot be read into a map at all is the one case that fails."""
-    result = runner.invoke(app, ["check", str(MM_FIXTURES / "malformed.mm")])
-    assert result.exit_code != 0
-    assert "could not be parsed" in result.stdout
-
-
-def test_check_on_an_unknown_file_type_exits_non_zero(tmp_path: Path) -> None:
-    """A file extension `check` has no reader for is reported, not guessed at."""
+def test_ink_check_refuses_an_unknown_file_type(tmp_path: Path) -> None:
+    """A file extension that is not `.ink` is refused the same way, not guessed at."""
     unknown = tmp_path / "map.txt"
     unknown.write_text("hello", encoding="utf-8")
-    result = runner.invoke(app, ["check", str(unknown)])
-    assert result.exit_code != 0
+    result = runner.invoke(app, ["ink", "check", str(unknown)])
+    assert result.exit_code == 2
 
 
 def _fixture_copy(tmp_path: Path, name: str) -> Path:
@@ -226,49 +214,112 @@ def test_opening_an_ink_file_writes_nothing(monkeypatch: pytest.MonkeyPatch, tmp
     assert [p.name for p in tmp_path.iterdir()] == ["map.ink"]
 
 
-def test_check_reports_a_task_whose_entry_matches_no_task(tmp_path: Path) -> None:
-    """The task fixture is clean; with its synced task renamed by hand, `check` warns that
-    the task's entry matches no task, and still succeeds."""
+def test_ink_check_reports_a_task_whose_entry_matches_no_task(tmp_path: Path) -> None:
+    """The task fixture is clean; with its synced task renamed by hand, `ink check` warns
+    that the task's entry matches no task, and still succeeds."""
     fixture = Path(__file__).parent / "data" / "ink" / "tasks.ink"
-    assert runner.invoke(app, ["check", str(fixture)]).stdout == ""
+    assert runner.invoke(app, ["ink", "check", str(fixture)]).stdout == ""
     renamed = tmp_path / "tasks.ink"
     renamed.write_text(fixture.read_text(encoding="utf-8").replace("[ ] Foo  due", "[ ] Fooo  due"), encoding="utf-8")
-    result = runner.invoke(app, ["check", str(renamed)])
+    result = runner.invoke(app, ["ink", "check", str(renamed)])
     assert result.exit_code == 0
     assert "the task entry for 'Foo' matches no task in the body" in result.stdout
 
 
-def test_check_on_a_clean_ink_file_prints_nothing() -> None:
+def test_ink_check_on_a_clean_file_prints_nothing() -> None:
     """A `.ink` file with nothing wrong produces no output, and succeeds."""
-    result = runner.invoke(app, ["check", str(Path(__file__).parent / "data" / "ink" / "worked-example.ink")])
+    result = runner.invoke(app, ["ink", "check", str(Path(__file__).parent / "data" / "ink" / "worked-example.ink")])
     assert result.exit_code == 0
     assert result.stdout == ""
 
 
-def test_check_on_a_hand_edited_ink_file_prints_its_problems_by_line(tmp_path: Path) -> None:
-    """A warning in a `.ink` file is printed with the path and its line number in the whole
-    file, and the command still succeeds."""
+def test_ink_check_on_a_hand_edited_file_prints_its_problems_by_line(tmp_path: Path) -> None:
+    """A warning is printed with the path and its line number in the whole file, and the
+    command still succeeds."""
     path = tmp_path / "map.ink"
     path.write_text("===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n  Goals\n", encoding="utf-8")
-    result = runner.invoke(app, ["check", str(path)])
+    result = runner.invoke(app, ["ink", "check", str(path)])
     assert result.exit_code == 0
     assert result.stdout == f"{path}:5: warning: this line has no '-', '*' or '+' marker\n"
 
 
-def test_check_on_an_ink_file_with_an_error_exits_non_zero(tmp_path: Path) -> None:
+def test_ink_check_on_a_file_with_an_error_exits_non_zero(tmp_path: Path) -> None:
     """An error fails the command, even though a map could still be read."""
     path = tmp_path / "map.ink"
     path.write_text("===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n- Extra\n", encoding="utf-8")
-    result = runner.invoke(app, ["check", str(path)])
+    result = runner.invoke(app, ["ink", "check", str(path)])
     assert result.exit_code != 0
     assert result.stdout.startswith(f"{path}:5: error: ")
 
 
-def test_check_prints_mm_problems_with_no_line_number() -> None:
-    """The `.mm` reader does not track lines, so its problems name only the file."""
-    path = MM_FIXTURES / "freeplane-extras.mm"
-    result = runner.invoke(app, ["check", str(path)])
-    assert result.stdout.startswith(f"{path}: warning: ")
+def test_ink_hash_refuses_a_mm_file() -> None:
+    """Like `ink check`, `ink hash` works on `.ink` files only."""
+    path = MM_FIXTURES / "worked-example.mm"
+    result = runner.invoke(app, ["ink", "hash", str(path), "Goals"])
+    assert result.exit_code == 2
+    assert f"{path}: jiyuu ink takes a .ink file" in result.stderr
+
+
+def test_ink_hash_refuses_the_empty_path() -> None:
+    """The root has no id of its own, so an empty path is refused rather than answered."""
+    fixture = Path(__file__).parent / "data" / "ink" / "worked-example.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), ""])
+    assert result.exit_code == 2
+    assert "the root has no id" in result.stderr
+
+
+def test_ink_hash_refuses_a_path_it_cannot_parse() -> None:
+    """A `#` suffix that is not a positive integer is reported, not silently read as `1`."""
+    fixture = Path(__file__).parent / "data" / "ink" / "worked-example.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), "Goals#0"])
+    assert result.exit_code == 2
+    assert "Goals#0" in result.stderr
+
+
+def test_ink_hash_exits_1_for_a_path_with_no_node() -> None:
+    fixture = Path(__file__).parent / "data" / "ink" / "worked-example.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), "Nope"])
+    assert result.exit_code == 1
+    assert "no node at 'Nope'" in result.stderr
+
+
+def test_ink_hash_prints_the_id_and_the_entry_of_a_first_level_node() -> None:
+    """Matches the id already written for `Goals` in the fixture's own `ink:nodes`."""
+    fixture = Path(__file__).parent / "data" / "ink" / "worked-example.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), "Goals"])
+    assert result.exit_code == 0
+    assert result.stdout == "7be48fc73f0ebe9c\nside: right\n"
+
+
+def test_ink_hash_takes_the_occurrence_of_a_same_text_sibling() -> None:
+    """`worked-example.ink` has two `TODO` children of `Goals`; `#2` picks the second."""
+    fixture = Path(__file__).parent / "data" / "ink" / "worked-example.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), "Goals/TODO#2"])
+    assert result.exit_code == 0
+    assert result.stdout == "7269069835dc2cda\n"
+
+
+def test_ink_hash_unescapes_a_literal_slash_in_a_nodes_text() -> None:
+    fixture = Path(__file__).parent / "data" / "ink" / "worked-example.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), r"Goals/I\/O"])
+    assert result.exit_code == 0
+    assert result.stdout == "3a3e72d688ada732\n"
+
+
+def test_ink_hash_prints_every_field_of_a_task_entry() -> None:
+    fixture = Path(__file__).parent / "data" / "ink" / "tasks.ink"
+    result = runner.invoke(app, ["ink", "hash", str(fixture), "Goals/Foo"])
+    assert result.exit_code == 0
+    assert result.stdout == (
+        "002666dd1098e570\n"
+        "kind: task\n"
+        "uuid: 0b6c4e2a-5d1f-4c3e-9a7b-2f8e6d4c1a90\n"
+        "synced: 20261019T211745Z\n"
+        "text: Foo\n"
+        "status: pending\n"
+        "due: 2026-10-25\n"
+        "priority: H\n"
+    )
 
 
 def test_export_writes_a_mm_file_that_reads_back_as_the_same_tree(tmp_path: Path) -> None:
@@ -311,8 +362,9 @@ def test_export_needs_a_format_and_a_readable_source(tmp_path: Path) -> None:
     [
         (["map.ink"], ["open", "map.ink"]),
         (["map.ink", "--theme", "nord"], ["open", "map.ink", "--theme", "nord"]),
-        (["./check"], ["open", "./check"]),
-        (["check", "map.ink"], ["check", "map.ink"]),
+        (["./ink"], ["open", "./ink"]),
+        (["ink", "check", "map.ink"], ["ink", "check", "map.ink"]),
+        (["check", "map.ink"], ["open", "check", "map.ink"]),  # "check" is a file, not a command, any more
         (["open", "map.ink"], ["open", "map.ink"]),
         (["--help"], ["--help"]),
         ([], None),
@@ -324,16 +376,19 @@ def test_export_needs_a_format_and_a_readable_source(tmp_path: Path) -> None:
 def test_with_default_command(
     args: list[str], expected: list[str] | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """In a folder holding `map.ink` and a file named `check`: an existing file is opened,
-    a command or `jiyuu`'s own option is passed on, and anything else gives `None`."""
+    """In a folder holding `map.ink` and files named `ink` and `check`: an existing file is
+    opened, a command or `jiyuu`'s own option is passed on, and anything else gives `None`.
+    `ink` collides with a command's name and needs `./ink`; `check` does not, since it is
+    no longer one."""
     (tmp_path / "map.ink").write_text("- Project\n", encoding="utf-8")
+    (tmp_path / "ink").write_text("- Project\n", encoding="utf-8")
     (tmp_path / "check").write_text("- Project\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert with_default_command(args, command_names(), option_names()) == expected
 
 
 def test_command_and_option_names() -> None:
-    assert command_names() == {"version", "check", "export", "open", "task-sync"}
+    assert command_names() == {"version", "ink", "export", "open", "task-sync"}
     assert "--help" in option_names()
 
 
@@ -379,7 +434,7 @@ def test_the_help_shown_is_the_full_one(monkeypatch: pytest.MonkeyPatch, capsys:
         entry()
     output = capsys.readouterr()
     assert "'chek' is not a command" in output.err
-    for name in ("open", "check", "export", "version", "jiyuu open <file>"):
+    for name in ("open", "ink", "export", "version", "jiyuu open <file>"):
         assert name in output.out
 
 

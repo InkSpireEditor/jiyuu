@@ -3,7 +3,7 @@
 Running `jiyuu`, or `uv run jiyuu` during development, calls `entry`, which runs the Typer
 application defined here. `jiyuu <file>` is short for `jiyuu open <file>`: a first argument
 that is an existing file, and not a command's name, is opened (see `with_default_command`).
-A file whose name is also a command's, such as `check`, is opened as `jiyuu ./check`. With
+A file whose name is also a command's, such as `ink`, is opened as `jiyuu ./ink`. With
 no arguments, or a first argument that is neither a command, an option of `jiyuu` itself,
 nor an existing file, the help is printed.
 """
@@ -20,7 +20,8 @@ import typer.main
 
 from . import __version__
 from . import document, tasksync
-from .formats import describe, ink, mm, read_map, write_text_atomically
+from .formats import describe, ink, mapfile, mm, read_map, write_text_atomically
+from .model import node_id, parse_node_path, path_of, walk
 from .taskwarrior import Taskwarrior, TaskwarriorError
 from .theme import DEFAULT_THEME, ThemeError, available_themes, load_theme
 
@@ -32,6 +33,16 @@ app = typer.Typer(rich_markup_mode="markdown")
 HELP = """A mind map viewer and editor, for FreeMind/Freeplane `.mm` files and jiyuu's own `.ink` files.
 
 `jiyuu <file>` opens a map: it is short for `jiyuu open <file>`."""
+
+#: Debugging commands for jiyuu's own `.ink` format, grouped under `jiyuu ink`: `check`,
+#: moved here from the top level since it reads a map the same way `open` does, and `hash`,
+#: which has no other home.
+INK_HELP = """Checking a `.ink` file, and finding the id a node in one is stored under in `ink:nodes`.
+
+These commands take a `.ink` file only, never a `.mm` one: `jiyuu open` and `jiyuu export`
+are where a `.mm` file's own problems are reported."""
+ink_app = typer.Typer(rich_markup_mode="markdown", help=INK_HELP)
+app.add_typer(ink_app, name="ink")
 
 
 @app.callback(help=HELP)
@@ -50,19 +61,69 @@ def version() -> None:
     print(__version__)
 
 
-@app.command()
-def check(path: Path) -> None:
+def _require_ink_suffix(path: Path) -> None:
+    """Exits with status 2 if `path`'s suffix is not `ink.SUFFIX`: both `jiyuu ink`
+    commands work on jiyuu's own `.ink` files only."""
+    if path.suffix != ink.SUFFIX:
+        print(f"{path}: jiyuu ink takes a {ink.SUFFIX} file", file=sys.stderr)
+        raise typer.Exit(code=2)
+
+
+@ink_app.command("check")
+def ink_check(path: Path) -> None:
     """Print every problem reading `path` found, one per line, as `path:line: level:
     message`.
 
     Exits with a non-zero status if `path` could not be read into a map at all, or if any
     problem is an error; warnings alone, for a file that otherwise read fine, exit zero.
     """
+    _require_ink_suffix(path)
     mindmap, problems = read_map(path)
     for problem in problems:
         print(describe(path, problem))
     if mindmap is None or any(problem.level == ink.ERROR for problem in problems):
         raise typer.Exit(code=1)
+
+
+@ink_app.command("hash")
+def ink_hash(path: Path, node: str) -> None:
+    """Print the id `node` is stored under in `path`'s `ink:nodes`, then that entry's
+    fields, if it has any, one `name: value` per line.
+
+    `node` names a node by its texts below the root, joined by `/`, matching
+    `model.path_of`: `#n` at the end of a level is that node's position among its parent's
+    same-text siblings there (`1` when left out). A literal `/`, `#` or `\\` in a node's own
+    text is written `\\/`, `\\#` or `\\\\` (see `model.parse_node_path`). The root has no id
+    of its own, so an empty `node` is refused.
+
+    Exits with status 2 for a `node` that cannot be parsed this way, or an empty one; with
+    status 1 if `path` could not be read into a map, or has no node at that path.
+    """
+    _require_ink_suffix(path)
+    try:
+        wanted = parse_node_path(node)
+    except ValueError as error:
+        print(f"{node!r}: {error}", file=sys.stderr)
+        raise typer.Exit(code=2) from error
+    if not wanted:
+        print("the root has no id of its own; give a non-empty path", file=sys.stderr)
+        raise typer.Exit(code=2)
+
+    mindmap, problems = read_map(path)
+    for problem in problems:
+        print(describe(path, problem), file=sys.stderr)
+    if mindmap is None:
+        raise typer.Exit(code=1)
+
+    found = next((candidate for candidate in walk(mindmap.root) if path_of(candidate, mindmap.root) == wanted), None)
+    if found is None:
+        print(f"{path}: no node at {node!r}", file=sys.stderr)
+        raise typer.Exit(code=1)
+
+    key = node_id(wanted)
+    print(key)
+    for name, value in mapfile.build_nodes_section(mindmap.root).get(key, {}).items():
+        print(f"{name}: {value}")
 
 
 @app.command()

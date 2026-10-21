@@ -41,12 +41,13 @@ a user install, and otherwise the first time a map is opened.
 ```bash
 jiyuu path/to/map.ink                                # open a map; same as `jiyuu open …`
 jiyuu path/to/map.mm --theme solarized-dark          # in another colour theme
-jiyuu check path/to/map.ink                          # list problems; fails on an error
+jiyuu ink check path/to/map.ink                      # list problems; fails on an error
+jiyuu ink hash path/to/map.ink 'Goals/TODO#2'        # print a node's id, found by its path
 jiyuu export --mm path/to/map.ink path/to/map.mm     # write a Freeplane .mm file
 jiyuu task-sync path/to/map.ink                      # sync its tasks with taskwarrior
 ```
 
-A file whose name is also a command's, such as `check`, is opened with `jiyuu ./check`.
+A file whose name is also a command's, such as `ink`, is opened with `jiyuu ./ink`.
 `jiyuu` alone, or with a first argument that is neither a command nor an existing file,
 prints the help.
 

@@ -2403,6 +2403,45 @@ text; the uuid and `synced` are made up):
         `jiyuu.__version__` (`tests/test_install.py`).
 - Done when: the tests pass and the tag exists.
 
+### Step 24: `jiyuu ink check` and `jiyuu ink hash`
+
+- [x] Status: `done`
+- Depends on: 23.
+- `jiyuu check` moves under a new `jiyuu ink` command group, for debugging the `.ink`
+  format; `jiyuu ink hash` is new there alongside it. Decided with the user: both take a
+  `.ink` file only (exit status 2 otherwise) — a `.mm` file's own problems are reported by
+  `jiyuu open` and `jiyuu export` from here on, not by this group.
+- Tasks (`jiyuu/cli.py`):
+  - [x] `ink_app`, a `typer.Typer` added to `app` as `app.add_typer(ink_app, name="ink")`;
+        `_require_ink_suffix` refuses a non-`.ink` `path` (exit 2), shared by both
+        commands.
+  - [x] `jiyuu ink check <path>`: the former top-level `check`'s body, behind
+        `_require_ink_suffix`.
+  - [x] `jiyuu ink hash <path> <node>`: `node` is the node's texts below the root, joined
+        by `/`, matching `model.path_of` — `#n` at the end of a level is its occurrence
+        (default 1); `\/`, `\#`, `\\` escape a literal `/`, `#` or `\` in a node's own text.
+        Parsed by the new `model.parse_node_path`, walked to with `model.walk` and
+        `model.path_of`, and hashed with `model.node_id`. Prints the id, then the node's
+        own `ink:nodes` fields, if it has any (`formats.mapfile.build_nodes_section`,
+        reused rather than re-deriving the same dict), one `name: value` per line. An empty
+        `node` (the root has no id) and a `node` `parse_node_path` cannot read exit 2; a
+        `path` that cannot be read into a map, or has no node at `node`, exits 1.
+  - [x] `README.md`'s `Use` block and `jiyuu/cli.py`'s module docstring updated for the
+        move (`jiyuu ./ink` replaces `jiyuu ./check` as the example of a file named like a
+        command, since `check` is no longer one).
+- Tests:
+  - [x] `parse_node_path`: the empty string, a plain level, `#n`, each of `\/`, `\#`, `\\`,
+        a quote left untouched, a zero or non-numeric occurrence and a bad escape raising
+        `ValueError`, and three of `tests/data/node_ids.json`'s own vectors spelled as a
+        path and hashed back to their recorded id (`tests/test_model.py`).
+  - [x] The former `check` tests moved to `["ink", "check", ...]`; the ones that read a
+        `.mm` file became "refused with exit 2" instead. New `ink hash` tests: the id and
+        entry of a first-level node and of a same-text sibling by `#n`, an escaped `/`, a
+        task entry's every field, an unknown path (exit 1), the empty path and a bad `#0`
+        (exit 2), and a `.mm` file refused (`tests/test_cli.py`). `tests/test_install.py`'s
+        installed-command test calls `ink check` instead of `check`.
+- Done when: the tests pass.
+
 ## Later (not scheduled)
 
 Search across nodes; drag-and-drop to move a node; notes, icons, colours, and links between

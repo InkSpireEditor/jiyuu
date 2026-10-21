@@ -13,6 +13,10 @@ siblings under one parent starting at 1. Two nodes with the same text and the sa
 among same-text siblings get the same id on every read of the same tree; renaming or moving a
 node changes its id, which is fine, since an id computed this way is meant to be dropped
 harmlessly when it goes stale rather than kept in sync by hand.
+
+`parse_node_path` reads a path back from the one-line, slash-separated spelling `jiyuu ink
+hash` takes it in (see its own docstring), for looking a node up by where it is rather than
+by walking the tree in code.
 """
 
 from __future__ import annotations
@@ -171,6 +175,85 @@ def path_of(node: Node, root: Node) -> NodePath:
         current = parent
     chain.reverse()
     return chain
+
+
+def _split_unescaped(text: str, separator: str, limit: int = -1) -> list[str]:
+    """`text` split on every `separator` that is not preceded by a backslash, keeping each
+    escape sequence (`\\` and the character after it) intact in the pieces it falls in, up
+    to `limit` splits (every one, if negative).
+
+    Resolving the escape is left to the caller: this only has to tell a separator apart
+    from one that was escaped to be kept literal, not say which other escapes are valid.
+    """
+    pieces = []
+    current: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        character = text[index]
+        if character == "\\" and index + 1 < length:
+            current.append(text[index : index + 2])
+            index += 2
+        elif character == separator and (limit < 0 or len(pieces) < limit):
+            pieces.append("".join(current))
+            current = []
+            index += 1
+        else:
+            current.append(character)
+            index += 1
+    pieces.append("".join(current))
+    return pieces
+
+
+def _unescape(text: str) -> str:
+    """`text` with `\\/`, `\\#` and `\\\\` resolved to `/`, `#` and `\\`.
+
+    Raises `ValueError` for a trailing backslash or one followed by any other character:
+    `parse_node_path`'s paths have no other escape to offer, so a reader's typo is reported
+    rather than silently kept as two characters.
+    """
+    result = []
+    index = 0
+    length = len(text)
+    while index < length:
+        character = text[index]
+        if character == "\\":
+            if index + 1 >= length or text[index + 1] not in "/#\\":
+                raise ValueError(f"{text!r} has a trailing or unrecognised '\\' escape")
+            result.append(text[index + 1])
+            index += 2
+        else:
+            result.append(character)
+            index += 1
+    return "".join(result)
+
+
+def parse_node_path(text: str) -> NodePath:
+    """The inverse of printing `path_of`'s result as one string: `text`'s levels, separated
+    by `/`, each an occurrence of some text below the root.
+
+    A level is its text, optionally followed by `#` and its occurrence as a positive
+    integer (`1` when left out, as `path_of` gives a child unique among its same-text
+    siblings). A literal `/`, `#` or `\\` in a node's own text is written `\\/`, `\\#` or
+    `\\\\`. The empty string parses as `[]`, the root's own (nonexistent) path, since an
+    empty level would otherwise mean a child whose text is the empty string, which `/`
+    alone cannot be told apart from.
+
+    Raises `ValueError` for a bad escape (see `_unescape`) or a `#` suffix that is not a
+    positive integer.
+    """
+    if text == "":
+        return []
+    path: NodePath = []
+    for level in _split_unescaped(text, "/"):
+        head, *occurrence_text = _split_unescaped(level, "#", limit=1)
+        occurrence = 1
+        if occurrence_text:
+            if not occurrence_text[0].isdigit() or occurrence_text[0] == "0":
+                raise ValueError(f"{level!r} has a '#' not followed by a positive integer")
+            occurrence = int(occurrence_text[0])
+        path.append([_unescape(head), occurrence])
+    return path
 
 
 def node_id(path: NodePath) -> str:

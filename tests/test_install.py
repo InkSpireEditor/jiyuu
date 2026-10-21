@@ -41,7 +41,7 @@ def test_install_run_and_uninstall(tmp_path: Path) -> None:
 
     version = _run(jiyuu, "version", env=env, cwd=elsewhere)
     assert version.returncode == 0 and version.stdout.strip() == __version__
-    assert _run(jiyuu, "check", FIXTURE, env=env, cwd=elsewhere).returncode == 0
+    assert _run(jiyuu, "ink", "check", FIXTURE, env=env, cwd=elsewhere).returncode == 0
     exported = _run(jiyuu, "export", "--mm", FIXTURE, "map.mm", env=env, cwd=elsewhere)
     assert exported.returncode == 0, exported.stderr
     assert 'TEXT="Project"' in (elsewhere / "map.mm").read_text(encoding="utf-8")
