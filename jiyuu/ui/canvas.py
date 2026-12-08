@@ -11,7 +11,8 @@ Shapes rather than one widget per node: Flutter rebuilds every widget under the 
 surface each time the surface moves, so on a map of several hundred nodes a pan or zoom
 took tens of milliseconds to draw with one widget per box. A canvas is one widget however
 many shapes it holds. Clicks are matched to nodes here, by position (`node_at`,
-`marker_at`), since a shape cannot receive a click of its own.
+`marker_at`), since a shape cannot receive a click of its own; so is a dragged node's drop
+target (`drop_target`), by the same kind of position lookup against the same `Rect`s.
 
 `MapDrawing` keeps the shapes it made for each node and changes them in place on every
 later redraw. Flet sends a property to the window only when its value changed, but sends a
@@ -35,7 +36,7 @@ import flet.canvas as cv
 
 from ..layout import Edge, LayoutSettings, Rect, node_label
 from ..measure import DEFAULT_FONT_SIZE
-from ..model import Node, depths, descendant_count
+from ..model import Node, depths, descendant_count, parent_of, walk
 from ..theme import Colors, Theme
 
 #: The family name the bundled font is registered under on the page.
@@ -49,6 +50,14 @@ CORNER_RADIUS = 6
 BORDER_WIDTH = 1
 URGENT_BORDER_WIDTH = 3
 EDGE_WIDTH = 2
+#: `drop_target`: a node's box is split into three equal bands, top-to-bottom; the top and
+#: bottom ones mean "drop as a sibling here", the middle one "drop as a child of this node".
+SIBLING_BAND = 1 / 3
+#: `drop_target`: how tall the highlighted bar for a "drop as a sibling" target is.
+SIBLING_BAR_HEIGHT = 4.0
+#: `drop_target`: how far outside the laid-out map's own bounds a point still counts as
+#: "the root's empty half", for changing a first-level node's side by dropping it there.
+EMPTY_SPACE_MARGIN = 200.0
 
 
 def edge_elements(edge: Edge, rects: dict[Node, Rect], settings: LayoutSettings) -> list[cv.Path.PathElement]:
@@ -76,6 +85,90 @@ def marker_centre(rect: Rect, side: str) -> tuple[float, float]:
     else:
         x = rect.x - MARKER_GAP - MARKER_SIZE / 2
     return (x, rect.y + rect.height / 2)
+
+
+@dataclass(frozen=True)
+class DropTarget:
+    """Where dragging a node and releasing at some content-surface point would move it to,
+    in `editing.Editor.move_to`'s own terms (`parent`, `index`, `side`), and what to
+    highlight meanwhile: `highlight` is drawn as an outline around a node's whole box when
+    `as_child`, or as a thin bar at a sibling boundary otherwise. `hovered` is the node the
+    point is directly over, if any — not necessarily `parent` — for a caller deciding
+    whether to unfold a folded node the pointer has lingered on."""
+
+    parent: Node
+    index: int
+    side: str | None
+    highlight: Rect
+    as_child: bool
+    hovered: Node | None
+
+
+def drop_target(x: float, y: float, dragged: Node, root: Node, rects: dict[Node, Rect]) -> DropTarget | None:
+    """Where dropping `dragged` at content point `(x, y)` would put it, or `None` if
+    nowhere there is a valid target.
+
+    `rects` is read, never `dragged` or its branch: a point over either of them, which is
+    where it started, is never a target, since `dragged` would otherwise become its own
+    parent. Over the root's own box, or over empty space within `EMPTY_SPACE_MARGIN` of the
+    map's own bounds while `dragged` is already a child of the root: the root, on whichever
+    half of its box `x` falls in, last in that side's column. Over the top or bottom third
+    of another node's box: a sibling right before or after it, on its own side if that is a
+    child of the root. Over its middle third: its last child. Nowhere else: `None`.
+    """
+    hit = next(
+        (
+            node
+            for node, rect in rects.items()
+            if rect.x <= x <= rect.x + rect.width and rect.y <= y <= rect.y + rect.height
+        ),
+        None,
+    )
+    if hit is not None and hit in (dragged, *walk(dragged)):
+        return None  # over the dragged branch itself, which started here
+    root_rect = rects.get(root)
+    if root_rect is None:
+        return None
+    if hit is None and dragged in root.children and _near_the_map(x, y, rects):
+        hit = root
+    if hit is root:
+        side = "left" if x < root_rect.x + root_rect.width / 2 else "right"
+        return DropTarget(root, len(root.children), side, root_rect, as_child=True, hovered=root)
+    if hit is None:
+        return None
+    rect = rects[hit]
+    band = (y - rect.y) / rect.height
+    if SIBLING_BAND <= band <= 1 - SIBLING_BAND:
+        return DropTarget(hit, len(hit.children), None, rect, as_child=True, hovered=hit)
+    return _sibling_target(hit, rect, before=band < SIBLING_BAND, dragged=dragged, root=root)
+
+
+def _sibling_target(hit: Node, rect: Rect, *, before: bool, dragged: Node, root: Node) -> DropTarget:
+    """`hit` dropped on its top (`before`) or bottom third: a sibling right before or after
+    it, on its own side if its parent is the root."""
+    parent = parent_of(hit, root)
+    assert parent is not None  # hit is not the root, checked above
+    side = hit.side if parent is root else None
+    # Counts the same children `Editor.move_to` will, excluding `dragged`: if it is a
+    # sibling of `hit` sitting earlier in `parent.children`, counting it too would be off
+    # by one against the index `move_to` resolves `index` against.
+    siblings = [
+        child for child in parent.children if child is not dragged and (parent is not root or child.side == side)
+    ]
+    position = siblings.index(hit) + (0 if before else 1)
+    highlight_y = rect.y if before else rect.y + rect.height
+    highlight = Rect(rect.x, highlight_y - SIBLING_BAR_HEIGHT / 2, rect.width, SIBLING_BAR_HEIGHT)
+    return DropTarget(parent, position, side, highlight, as_child=False, hovered=hit)
+
+
+def _near_the_map(x: float, y: float, rects: dict[Node, Rect]) -> bool:
+    """Whether `(x, y)` is within `EMPTY_SPACE_MARGIN` of the smallest box containing every
+    one of `rects`."""
+    left = min(rect.x for rect in rects.values()) - EMPTY_SPACE_MARGIN
+    top = min(rect.y for rect in rects.values()) - EMPTY_SPACE_MARGIN
+    right = max(rect.x + rect.width for rect in rects.values()) + EMPTY_SPACE_MARGIN
+    bottom = max(rect.y + rect.height for rect in rects.values()) + EMPTY_SPACE_MARGIN
+    return left <= x <= right and top <= y <= bottom
 
 
 @dataclass

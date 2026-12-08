@@ -85,6 +85,15 @@ Status values: `todo`, `in progress`, `done`, `blocked: <reason>`.
 | Tasks are synced with taskwarrior through its command line (`task import`, `task export`), never its database (steps 19–21) | The command line's JSON is the same in taskwarrior 2.6 and 3.x, while the database changed from text files to SQLite in 3.0; the other choices for tasks are in the table before step 19 |
 | A new task's uuid is derived from the map's path and the node's id (step 21) | A sync whose map is not saved afterwards would otherwise create the task again at the next sync |
 | Tests run with `TASKRC`/`TASKDATA` in their own folder and in `Europe/Paris` time (step 21) | No test may read or write the user's taskwarrior; due dates convert between local time and UTC |
+| `check` moved under a new `jiyuu ink` command group, alongside new `jiyuu ink hash` (step 24) | Keeps the one-off, read-only `.ink` debugging commands together, named for the format they debug |
+| `jiyuu ink`'s commands take a `.ink` file only, never a `.mm` one (step 24) | A `.mm` file's own problems are already reported by `jiyuu open` and `jiyuu export`; `jiyuu ink hash`'s id would be meaningless for a format with no such ids at all |
+| A node's path, for `jiyuu ink hash`, is its texts below the root joined by `/`, `#n` for an occurrence, `\/`/`\#`/`\\` escaping a literal character (step 24) | A one-line spelling of `model.path_of`'s own `NodePath`, typed on a command line without needing JSON quoting |
+| A drag starts a node move only with one pointer, over a node, Ctrl not held; a two-finger move still pans (step 26) | Step 25's findings: a two-finger move's own position is not reliable enough to hit-test a drop target with, only its `pointer_count` |
+| `Editor.move_to` unfolds the parent a node is actually moved into, the same reason `add_child` already unfolds the node it adds to (step 26) | A node moved into a folded one would otherwise have no `Rect` to be shown, selected or revealed with after the move |
+| Panning near the window's edge and unfolding a node hovered over, both while a drag is held still, are driven by a timer (`_drag_ticker`), not by further gesture events (step 26) | Step 25's findings: Flet sends nothing at all while the pointer does not move, not even a repeated event with a zero delta |
+| The drag's ghost and highlight are two controls made once and kept, sized to nothing while invisible, never added to or removed from `ghost_layer.controls` (step 26) | Doing that per drag blanked the whole window for a frame or more every time — a client-side cost of changing the control tree itself, confirmed to not be a Python-side redraw by instrumenting every drag handler and `redraw`; the same reason `MapDrawing` already keeps a node's shapes rather than adding and removing them |
+| `ghost_layer` is pinned to all four edges (`left=top=right=bottom=0`) rather than given `expand=True` (step 26) | `expand=True` still left the map blank from the first frame: `self.surface`, which sets its own `left`/`top` to pan, is a positioned child of the outer `Stack`; with `ghost_layer` the only non-positioned one, that `Stack` sized itself by `ghost_layer` alone, collapsing the map. All four edges pins it as positioned too, the same way `self.surface` already was, restoring the Stack's own size |
+| `.github/workflows/pylintrc`'s `max-attributes` raised from 20 to 24 (step 26) | `MapWindow` gained four attributes of its own, `drag`, `ghost_layer`, `_drag_ghost` and `_drag_highlight`, for the drag feature |
 
 ## The `.ink` map file
 
@@ -2442,12 +2451,164 @@ text; the uuid and `synced` are made up):
         installed-command test calls `ink check` instead of `check`.
 - Done when: the tests pass.
 
+### Step 25: Flet drag feasibility check
+
+- [x] Status: `done`
+- Depends on: 24.
+- Purpose: find out what Flet actually delivers for a one-finger drag on this desktop,
+  before step 26 is designed around an assumption that turns out wrong — the same reason
+  step 1 checked the rendering approach before the viewer was built on it.
+- Tasks, in a throwaway script (not part of this repository; thrown away once this step's
+  findings were written up, unlike step 1's own `scripts/flet_check.py`, which stayed
+  since its checks are cheap to rerun and this one is not):
+  - A window with two boxes, "A" and "B", under the same `KeyboardListener` →
+    `GestureDetector` nesting `jiyuu/ui/app.py` already uses, with `on_tap_down`,
+    `on_tap_up`, `on_scale_start`, `on_scale_update`, `on_scale_end`, `on_hover` and
+    `on_key_down` each logging the event's `pointer_count`, position and delta to a log
+    file, a pause of more than 5 seconds between two lines starting a new numbered block
+    so each attempt below is its own block without marking anything by hand.
+  - Tried by hand on this Linux desktop's touchpad (no mouse available): a click-and-drag
+    starting on "A"; the same starting on empty space; a two-finger move (today's pan, for
+    comparison); a click-drag with Escape pressed while the button is still held; a
+    click-drag held still over "B" for a couple of seconds before releasing; a plain click
+    on "A".
+- Findings:
+  - A one-finger click-and-drag arrives as `tap_down`, then `scale_start` with
+    `pointer_count=1` a few pixels from `tap_down`'s own position, then a run of
+    `scale_update` with `pointer_count=1`, then `scale_end` — **never `tap_up`**: Flutter's
+    gesture arena resolves a drag as a pan, not a tap, so a plain click (`tap_down`
+    immediately followed by `tap_up`, no drag events at all) is told apart from a drag
+    with no movement threshold of jiyuu's own to compute.
+  - A drag starting on empty space produces the identical sequence as one starting on "A":
+    the two cannot be told apart from the events alone. Which one it is must be decided by
+    hit-testing `scale_start`'s own position against the node rectangles, the same way
+    `tap_at` already hit-tests a click — and `scale_start`'s position, not `tap_down`'s
+    (a few pixels off, from the time between touching down and the gesture arena resolving
+    it as a drag), is the one to hit-test with.
+  - A two-finger move's `pointer_count` is reliably `2`, distinct from a one-finger drag's
+    `1` — but its `local_focal_point` is not a usable position: it ran to (357.5, -1088.3)
+    and beyond during one try, well outside the roughly 500×500 px window. Today's pan
+    already reads only `focal_point_delta` for this gesture, never the absolute position,
+    which is why this went unnoticed before. A node drag is therefore restricted to
+    `pointer_count == 1`, both to tell it apart from panning and because only
+    `pointer_count == 1`'s position is trustworthy.
+  - Escape reaches `KeyboardListener.on_key_down` while a drag's `scale_update` run is
+    still in progress, before `scale_end` — one firing partway through the logged run.
+    Cancelling a drag on Escape, decided below, is implementable as decided.
+  - No event of any kind arrives while the pointer is held still mid-drag: holding over
+    "B" for a couple of seconds produced no further `scale_update` during the hold, only
+    the ones from the movement immediately before and after it. Panning near the window's
+    edge and unfolding a hovered node, both decided below as drag behaviour while held
+    still, need a timer of jiyuu's own — nothing in the `scale_update` stream marks the
+    passage of time by itself.
+- Done when: each finding above is written down (met) and step 26 is specified from them.
+
+### Step 26: Drag a node to move it
+
+- [x] Status: `done`
+- Depends on: 25.
+- Decided with the user, refined by step 25's findings:
+  - A drag starting on a node's box (not the root's, and not its fold marker) moves that
+    node; a drag starting on empty space, and any two-finger move, still pans.
+  - A translucent copy of the dragged box follows the pointer; the target found is
+    outlined (drop as a child) or marked with a thin bar (drop as a sibling there); the
+    original node's own box stays exactly where it was until the drag ends.
+  - Drop targets, by where the pointer is over a node's box: the middle third → last child
+    of that node; the top or bottom third → a sibling right before or after it, on its own
+    side if that is a child of the root. The root's own box, or empty space near the map
+    while the dragged node is already a child of the root: the root, on whichever half of
+    its box the pointer is in, last in that side's column. Dropping on the dragged node
+    itself, or inside its own branch, is never a target.
+  - The view pans while the drag is held near the window's edge; a folded node held over
+    for about a second unfolds. Escape cancels the drag; releasing anywhere else that is
+    not a valid target does nothing. A drop is one undo step.
+- Tasks:
+  - [x] `Editor.move_to(node, parent, index, side=None)` (`jiyuu/editing.py`): moves
+        `node` to be `parent`'s child at `index` among the children `index` is counted
+        against — `parent`'s children already on `side` if `parent` is the root, every
+        child otherwise. Recorded through the existing `_capture`/`_record`, so undo needs
+        no changes of its own. Found while writing its tests: whether `node` is already at
+        the wanted position has to be decided by its *rank* among those children, not by
+        rebuilding the list and comparing it — rebuilding one that happens to already be
+        right moved it, needlessly, next to its nearest same-side neighbour, changing its
+        position relative to the *other* side's nodes even though nothing about either
+        side's own order changed. Unfolds `parent` on an actual move, the same reason
+        `add_child` already unfolds the node it adds to — found by a test that dropped a
+        node into a folded one and crashed laying the map out, since the node moved there
+        had no `Rect` to show it with any more.
+  - [x] `DropTarget` and `drop_target(x, y, dragged, root, rects)` (`jiyuu/ui/canvas.py`,
+        beside `node_at`/`marker_at`, which hit-test the same way): where dropping
+        `dragged` at content point `(x, y)` would land, in `move_to`'s own terms, and what
+        to highlight meanwhile (an outline, or a thin bar's `Rect`). Counts siblings the
+        same way `move_to` will — excluding `dragged` itself, which may still be one of
+        them at this point — so the index each one computes a position against is always
+        the same list.
+  - [x] `MapWindow._on_scale_start`/`_on_scale_end` (new), and `_on_scale_update` now
+        branching on `self.drag` (`jiyuu/ui/app.py`): a drag starts on `pointer_count == 1`
+        over a node that is not the root, with Ctrl not held; `_on_scale_end` drops onto
+        the latest target found, through `Editor.move_to`, exactly as any other command
+        goes through `self.edit` (but acting on the dragged node, not necessarily the
+        selected one).
+  - [x] `_drag_ghost` and `_drag_highlight`, two `ft.Container`s made once in `__init__`
+        and kept on `ghost_layer`, a `Stack` sibling of `self.surface` so neither is
+        affected by the view's own pan or zoom, for as long as the window is open — sized
+        to nothing, and so invisible, while no drag is live. **Found after trying it, in
+        two parts**:
+        - Making and discarding a fresh pair of controls per drag, added to and removed
+          from `ghost_layer.controls` at the start and end of each one, blanked the whole
+          window for a frame or more every time, confirmed (by instrumenting every drag
+          handler and `redraw` itself) to not be a redraw of anything on the Python side
+          — a purely client-side cost of that structural a change to the control tree,
+          the same reason `MapDrawing` (see its own module docstring) already keeps a
+          node's shapes and changes them in place rather than taking them out and adding
+          them back.
+        - Once the controls stopped being added and removed, the map stopped drawing at
+          all, from the first frame — reproduced and confirmed fixed with a real window,
+          screenshotted by hand, since neither test suite renders one. `self.surface`
+          sets its own `left`/`top` to pan, making it a *positioned* child of the outer
+          `Stack` in `control()`; with `ghost_layer` the only *non-positioned* one, that
+          `Stack`'s own size came from `ghost_layer`'s intrinsic size (next to nothing)
+          instead of filling its parent as it had with `self.surface` alone — collapsing
+          the whole map inside it. Fixed by pinning `ghost_layer` to all four edges
+          (`left=top=right=bottom=0`), making it positioned too.
+  - [x] `_drag_ticker`, an `async` loop started by `page.run_task` for as long as
+        `self.drag` is set, ticking every `DRAG_TICK` seconds: `_pan_for_drag_edge` pans
+        the view when the pointer is within `DRAG_EDGE_MARGIN` of the window's edge;
+        `_maybe_unfold_hovered` unfolds `self.drag.hover` once it has been the same folded
+        node for `DRAG_HOVER_UNFOLD_DELAY`, through `Editor.toggle_fold` like any other
+        fold change, so it is undoable the same way.
+  - [x] Escape, in `_on_key_down`, cancels a live drag before anything else that key does
+        (selecting the root) is considered.
+  - [x] `.github/workflows/pylintrc`'s `max-attributes` raised from 20 to 24: `MapWindow`
+        gained four of its own (`drag`, `ghost_layer`, `_drag_ghost`, `_drag_highlight`);
+        `Drag`'s own fields (`node`, `size`, `pointer`, `target`, `hover`, `since`) are a
+        separate class and do not count against it.
+- Tests:
+  - [x] `Editor.move_to` (`tests/test_editing.py`): reparenting as the last child,
+        reordering among one parent's children, an index past the end meaning "last",
+        sending a first-level node to the root with a side and counting only that side's
+        siblings, changing a first-level node's side, unfolding a folded destination,
+        rejecting the root and a destination inside the dragged node's own branch, two
+        no-op cases added to the shared "changes nothing" table, and undoing a move.
+  - [x] `drop_target` (`tests/test_ui.py`, beside `node_at`/`marker_at`'s own tests): the
+        middle, top and bottom thirds of a node's box; counting siblings without the
+        dragged one; the root's own box on each half; empty space near the root, offered
+        only to a first-level node; `None` over the dragged node, its branch, or far away.
+  - [x] The window's wiring (`tests/test_ui.py`, new `_ScaleStart`/`_ScaleUpdate`/
+        `_ScaleEnd` stand-ins): dragging a node onto another moves it there and selects it;
+        dropping nowhere in particular changes nothing; Escape cancels a drag, leaving the
+        tree and the selection as they were, not selecting the root as a plain Escape
+        would; a drag does not start on the root, with Ctrl held, or with two pointers;
+        starting on empty space still pans; the edge-pan and hover-unfold timer methods,
+        called directly rather than through the real timer, which a fake page never runs.
+- Done when: the tests pass, and the user has tried dragging a node in `jiyuu open`.
+
 ## Later (not scheduled)
 
-Search across nodes; drag-and-drop to move a node; notes, icons, colours, and links between
-arbitrary nodes (each needs its `.ink` and `.mm` representation decided before it is built);
-several maps open in tabs; an Android build; merging with inkspire-api (would move
-`jiyuu/formats/ink.py`'s grammar into a package shared by both tools).
+Search across nodes; notes, icons, colours, and links between arbitrary nodes (each needs
+its `.ink` and `.mm` representation decided before it is built); several maps open in tabs;
+an Android build; merging with inkspire-api (would move `jiyuu/formats/ink.py`'s grammar
+into a package shared by both tools).
 
 An in-app File → Open dialog, deferred from step 5: Flet's `FilePicker` needs Zenity on
 Linux. Either a README note that Zenity must be installed, or a file browser drawn with Flet

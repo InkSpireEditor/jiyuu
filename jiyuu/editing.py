@@ -157,6 +157,55 @@ class Editor:
             node.side = parent.side
         return self._record(state, node, node)
 
+    def move_to(self, node: Node, parent: Node, index: int, side: str | None = None) -> Node:
+        """Moves `node`, with everything under it, to be `parent`'s child; returns `node`.
+
+        `index` counts among `parent`'s children sharing `node`'s destination: when
+        `parent` is the root, that is its children already on `side` (`"left"` or
+        `"right"`); otherwise, every one of `parent`'s children, and `side` is ignored.
+        Clamped to `0..` the number of such children, so passing a large `index` always
+        means "last". `node`'s own side becomes `side` if `parent` is the root, or `None`
+        otherwise — a node is only ever sided directly under the root. `parent` is
+        unfolded, as `add_child` already unfolds the node it adds to, so that a real move
+        does not hide `node` behind a fold it did not have a part in.
+
+        Does nothing, and records no undo step, if `node` is the root, if `parent` is
+        `node` itself or a descendant of it (which would make `node` its own ancestor), or
+        if the move would not change the tree at all.
+        """
+        if node is self.root or parent is node or parent in walk(node):
+            return node
+        old_parent = self._parent(node)
+        resolved_side = side if parent is self.root else None
+
+        def in_group(child: Node) -> bool:
+            return parent is not self.root or child.side == resolved_side
+
+        group = [child for child in parent.children if child is not node and in_group(child)]
+        clamped = max(0, min(index, len(group)))
+        if old_parent is parent and node.side == resolved_side:
+            # `node` is already among `parent`'s children: a rank among `group`'s members
+            # plus itself, which lines up with `clamped`, a count of `group`'s members
+            # wanted before it, exactly where it already is means nothing to do — checked
+            # by rank, not by rebuilding the list, so a node already in the right place
+            # relative to its own group is left exactly where it is among every other
+            # child too, instead of being shuffled next to its nearest same-side neighbour.
+            ranked = [child for child in parent.children if in_group(child)]
+            if ranked.index(node) == clamped:
+                return node
+        siblings = [child for child in parent.children if child is not node]
+        if clamped < len(group):
+            insert_at = siblings.index(group[clamped])
+        else:
+            insert_at = siblings.index(group[-1]) + 1 if group else len(siblings)
+        state = self._capture()
+        if old_parent is not parent:
+            old_parent.children.remove(node)
+        parent.children = siblings[:insert_at] + [node] + siblings[insert_at:]
+        node.side = resolved_side
+        parent.folded = False
+        return self._record(state, node, node)
+
     def toggle_fold(self, node: Node) -> Node:
         """Folds `node` if it is unfolded, unfolds it otherwise; returns `node`. Does nothing
         to a node with no children."""

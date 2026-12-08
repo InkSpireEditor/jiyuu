@@ -3,13 +3,20 @@ edited.
 
 Gestures, as they reach this window from a trackpad on Linux:
 
-- a two-finger move, or a click-and-drag, pans;
+- a two-finger move, or a click-and-drag starting on empty space, pans;
 - Ctrl held during a two-finger vertical move zooms instead, around the pointer;
 - Escape selects the root and puts it back in the middle of the window at 100%;
 - the arrow keys move the selection (see `jiyuu.navigation`), Space folds or unfolds the
   selected node, and clicking a node selects it; the view pans just enough to keep the
   selected node in the window;
-- clicking the circle beside a node folds or unfolds its branch.
+- clicking the circle beside a node folds or unfolds its branch;
+- a click-and-drag starting on a node instead moves it (see `jiyuu.editing.Editor.move_to`
+  and `jiyuu.ui.canvas.drop_target`): a translucent copy of its box follows the pointer,
+  and where releasing it would move it to is outlined, or marked with a bar if it would
+  become a sibling there rather than a child. Held near the window's edge, the view pans
+  to follow; held over a folded node for about a second, that node unfolds. Escape cancels
+  the drag, releasing elsewhere than a valid target does nothing, and either way the node
+  stays exactly where it was.
 
 Keys that change the map, each acting on the selected node (see `jiyuu.editing`):
 
@@ -58,11 +65,22 @@ character that opens the text field is worked out from the key's name and Shift 
 `typed_character`), which gives the right character for a letter, but can give another
 character than the one printed on the key for a key that types a different character with
 Shift held. Every character after the first is typed into the field itself.
+
+A one-finger drag, on this desktop's trackpad, arrives the same way panning already did:
+`on_scale_start` then a run of `on_scale_update`, both with `pointer_count == 1`, then
+`on_scale_end` — never `on_tap_up`, which only fires for a click with no drag at all. Its
+start position is read from `on_scale_start` rather than an earlier tap, since the two can
+differ by a few pixels. Nothing arrives at all while the pointer is held still mid-drag —
+not even a repeated `on_scale_update` with a zero delta — which is why panning the view
+near the window's edge, and unfolding a node hovered over, while held still, are each
+driven by `_drag_ticker`, a timer of jiyuu's own, instead of by further gesture events.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,14 +91,14 @@ import flet as ft
 from .. import tasksync
 from ..document import Document
 from ..editing import Editor
-from ..layout import LayoutSettings, Plane, Rect, checkbox_right, layout
+from ..layout import LayoutSettings, Plane, Rect, checkbox_right, layout, node_label
 from ..measure import DEFAULT_FONT_PATH, DEFAULT_FONT_SIZE, PillowMeasurer
 from ..model import MindMap, Node, Task, node_id, path_of, walk
 from ..navigation import DOWN, HOME, LEFT, RIGHT, UP, Navigator, is_inside
 from ..taskwarrior import Taskwarrior
 from ..theme import Theme
 from ..view import View
-from .canvas import CORNER_RADIUS, FONT_FAMILY, MapDrawing
+from .canvas import CORNER_RADIUS, FONT_FAMILY, DropTarget, MapDrawing, drop_target
 from .dialogs import TaskDialog
 from .export import file_menu
 from .saving import Saving, window_title
@@ -114,6 +132,20 @@ ADD_KEYS = {
 MIN_FIELD_WIDTH = 120.0
 #: The width of the border around the text field, wider than a node's own border.
 FIELD_BORDER_WIDTH = 2
+#: How see-through the ghost that follows a dragged node is: 1 is opaque.
+DRAG_GHOST_OPACITY = 0.6
+#: The width of the outline drawn around a "drop as a child" target.
+DRAG_HIGHLIGHT_BORDER_WIDTH = 3
+#: How close to the window's edge, in window pixels, a drag pans the view to follow it.
+DRAG_EDGE_MARGIN = 40.0
+#: How far `_drag_ticker` pans the view, in window pixels, each time it finds the pointer
+#: within `DRAG_EDGE_MARGIN` of the window's edge.
+DRAG_EDGE_PAN = 12.0
+#: How often `_drag_ticker` runs while a drag is live, in seconds.
+DRAG_TICK = 0.1
+#: How long, in seconds, the pointer must sit over the same folded node during a drag
+#: before that node unfolds.
+DRAG_HOVER_UNFOLD_DELAY = 1.0
 
 
 def typed_character(key: str, shift: bool) -> str | None:
@@ -154,6 +186,30 @@ class TextEdit:
     box: ft.Container
 
 
+@dataclass
+class Drag:
+    """A node being dragged: itself, and its ghost's fixed window-space size (`MapWindow`'s
+    `_drag_ghost`/`_drag_highlight` controls follow the pointer and the target found, but
+    are made once and kept, not one of this drag's own — see those controls' own docstring
+    for why).
+
+    `pointer` is the latest window position reported; `target` is where `pointer` currently
+    resolves to (see `jiyuu.ui.canvas.drop_target`), or `None` over no valid one. `hover`
+    and `since` track whichever folded node `target.hovered` has most recently become,
+    folded or not, and when, for `MapWindow._maybe_unfold_hovered`'s timer.
+    """
+
+    node: Node
+    #: The ghost's own window-space size, fixed for the drag: `Container.width`/`.height`
+    #: are typed as optional by Flet, since a `Container` need not have either set, but
+    #: this one's are always set, from this before anything reads it back.
+    size: tuple[float, float]
+    pointer: tuple[float, float]
+    target: DropTarget | None = None
+    hover: Node | None = None
+    since: float = 0.0
+
+
 class MapWindow:
     """The window's state — the map, its layout, the drawing surface, the view — and its
     controls. `taskwarrior` is the `task` command the map's tasks are synced with."""
@@ -175,6 +231,36 @@ class MapWindow:
         self.editor = Editor(mindmap.root, mindmap.orphan_tasks)
         #: The node whose text is being edited, if any, and the field it is edited in.
         self.text_edit: TextEdit | None = None
+        #: The node being dragged, if any.
+        self.drag: Drag | None = None
+        #: The drag's highlight (an outline or a bar) and the translucent copy of the
+        #: dragged box that follows the pointer, sized to nothing and so invisible while
+        #: no drag is live. Made once and kept, like `MapDrawing` keeps a node's own
+        #: shapes (see its module docstring): changing `ghost_layer.controls` itself,
+        #: tried first, added and removed these on every drag start and end, each a
+        #: structural change to the control tree that visibly blanked the window for a
+        #: frame or more while Flutter reconciled it — not merely a slow redraw, since
+        #: nothing on the Python side was doing one at the time (confirmed by instrumenting
+        #: every drag handler and `redraw` itself: neither fired a second time all through
+        #: a drag that still blanked).
+        self._drag_highlight = ft.Container(width=0, height=0, border_radius=CORNER_RADIUS)
+        self._drag_ghost = ft.Container(
+            content=ft.Text(),
+            width=0,
+            height=0,
+            border_radius=CORNER_RADIUS,
+            alignment=ft.Alignment.CENTER,
+            opacity=DRAG_GHOST_OPACITY,
+        )
+        #: A sibling of `self.surface`, not inside it, so neither of the two controls
+        #: above is panned or zoomed with the map: both follow the raw pointer, in window
+        #: coordinates. Pinned to all four edges (`left`/`top`/`right`/`bottom`), making it
+        #: a positioned child of the outer `Stack` in `control()`, the same way
+        #: `self.surface` (which sets its own `left`/`top` to pan) already is — found
+        #: necessary by hand: as its one *non*-positioned child, this `Stack`'s own
+        #: intrinsic size, not `self.surface`'s explicit one, decided the outer `Stack`'s
+        #: size, which collapsed the whole map to nothing.
+        self.ghost_layer = ft.Stack(controls=[self._drag_highlight, self._drag_ghost], left=0, top=0, right=0, bottom=0)
         #: The control the window's key presses reach while no text is being edited.
         self.keyboard: ft.KeyboardListener | None = None
         self.navigator = Navigator(mindmap.root)
@@ -223,10 +309,12 @@ class MapWindow:
             on_key_repeat=self._on_key_repeat,
             on_key_up=self._on_key_up,
             content=ft.GestureDetector(
+                on_scale_start=self._on_scale_start,
                 on_scale_update=self._on_scale_update,
+                on_scale_end=self._on_scale_end,
                 on_tap_up=self._on_tap_up,
                 content=ft.Stack(
-                    controls=[self.surface],
+                    controls=[self.surface, self.ghost_layer],
                     on_size_change=self._on_size_change,
                 ),
             ),
@@ -464,7 +552,24 @@ class MapWindow:
         if first:
             self.centre_on_root()
 
+    def _on_scale_start(self, event: ft.ScaleStartEvent) -> None:
+        # A drag starts only on a node, with one pointer and Ctrl not held (which, held,
+        # already does nothing for one pointer): on anything else — empty space, a second
+        # finger — this is the start of a pan or a zoom instead, handled by
+        # `_on_scale_update` finding `self.drag` still `None`.
+        if event.pointer_count != 1 or self.ctrl_held:
+            return
+        wx, wy = event.local_focal_point.x, event.local_focal_point.y
+        node = self.drawing.node_at(*self.view.to_content(wx, wy))
+        if node is None or node is self.mindmap.root:
+            return
+        self.finish_editing(keep=True)
+        self._start_drag(node, wx, wy)
+
     def _on_scale_update(self, event: ft.ScaleUpdateEvent) -> None:
+        if self.drag is not None:
+            self._move_drag(event.local_focal_point.x, event.local_focal_point.y)
+            return
         if self.ctrl_held:
             if event.pointer_count != 2 or not event.focal_point_delta.y:
                 return
@@ -478,10 +583,120 @@ class MapWindow:
         self.apply_view()
         self.page.update(self.surface)
 
+    def _on_scale_end(self, event: ft.ScaleEndEvent) -> None:  # pylint: disable=unused-argument
+        if self.drag is not None:
+            self._finish_drag(drop=True)
+
     def _on_tap_up(self, event: ft.TapEvent) -> None:
         if event.local_position is None:
             return
         self.tap_at(event.local_position.x, event.local_position.y)
+
+    def _start_drag(self, node: Node, wx: float, wy: float) -> None:
+        """Begins dragging `node`: sizes and labels `_drag_ghost` for it, and starts
+        `_drag_ticker` running for as long as the drag lasts."""
+        rect = self.rects[node]
+        size = (rect.width * self.view.scale, rect.height * self.view.scale)
+        ghost = self._drag_ghost
+        ghost.width, ghost.height = size
+        ghost.bgcolor = self.theme.selection.background
+        text = cast(ft.Text, ghost.content)
+        text.value = node_label(node)
+        text.style = ft.TextStyle(font_family=FONT_FAMILY, size=DEFAULT_FONT_SIZE, color=self.theme.selection.text)
+        self.drag = Drag(node=node, size=size, pointer=(wx, wy))
+        self._move_drag(wx, wy)
+        self.page.run_task(self._drag_ticker)
+
+    def _move_drag(self, wx: float, wy: float) -> None:
+        """Moves `_drag_ghost` to window position `(wx, wy)`, finds where it would now
+        land (see `jiyuu.ui.canvas.drop_target`), and redraws `_drag_highlight` for it."""
+        drag = self.drag
+        assert drag is not None
+        drag.pointer = (wx, wy)
+        width, height = drag.size
+        self._drag_ghost.left, self._drag_ghost.top = wx - width / 2, wy - height / 2
+        cx, cy = self.view.to_content(wx, wy)
+        drag.target = drop_target(cx, cy, drag.node, self.mindmap.root, self.rects)
+        self._update_hover(drag)
+        self._draw_drag_highlight(drag.target)
+        self.page.update(self.ghost_layer)
+
+    def _draw_drag_highlight(self, target: DropTarget | None) -> None:
+        highlight = self._drag_highlight
+        if target is None:
+            highlight.width = highlight.height = 0
+            return
+        highlight.left, highlight.top = self.view.to_window(target.highlight.x, target.highlight.y)
+        highlight.width = target.highlight.width * self.view.scale
+        highlight.height = target.highlight.height * self.view.scale
+        if target.as_child:
+            highlight.border = ft.Border.all(DRAG_HIGHLIGHT_BORDER_WIDTH, self.theme.selection.text)
+            highlight.bgcolor = None
+        else:
+            highlight.border = None
+            highlight.bgcolor = self.theme.selection.text
+
+    def _update_hover(self, drag: Drag) -> None:
+        """Tracks which folded node, if any, `drag.target.hovered` has most recently become,
+        and since when, for `_maybe_unfold_hovered`."""
+        hovered = drag.target.hovered if drag.target is not None else None
+        folded = hovered if hovered is not None and hovered.folded and hovered.children else None
+        if folded is not drag.hover:
+            drag.hover = folded
+            drag.since = time.monotonic()
+
+    def _finish_drag(self, drop: bool) -> None:
+        """Ends the drag: if `drop` and a target was found, moves the node there (see
+        `Editor.move_to`) and selects it; either way, hides the ghost and the highlight."""
+        drag = self.drag
+        assert drag is not None
+        self.drag = None
+        self._drag_ghost.width = self._drag_ghost.height = 0
+        self._drag_highlight.width = self._drag_highlight.height = 0
+        self.page.update(self.ghost_layer)
+        if drop and drag.target is not None:
+            target = drag.target
+            version = self.editor.version
+            moved = self.editor.move_to(drag.node, target.parent, target.index, target.side)
+            if self.editor.version != version:
+                self.show_change(moved)
+
+    async def _drag_ticker(self) -> None:
+        """Runs about every `DRAG_TICK` seconds for as long as `self.drag` is set: pans the
+        view if the drag is held near the window's edge, and unfolds a folded node it has
+        been held over for `DRAG_HOVER_UNFOLD_DELAY`. Neither depends on another gesture
+        event, since Flet sends none while the pointer does not move."""
+        while self.drag is not None:
+            await asyncio.sleep(DRAG_TICK)
+            if self.drag is None:
+                break
+            self._pan_for_drag_edge()
+            self._maybe_unfold_hovered()
+
+    def _pan_for_drag_edge(self) -> None:
+        if self.drag is None or self.window_size is None:
+            return
+        wx, wy = self.drag.pointer
+        width, height = self.window_size
+        dx = DRAG_EDGE_PAN if wx < DRAG_EDGE_MARGIN else -DRAG_EDGE_PAN if wx > width - DRAG_EDGE_MARGIN else 0.0
+        dy = DRAG_EDGE_PAN if wy < DRAG_EDGE_MARGIN else -DRAG_EDGE_PAN if wy > height - DRAG_EDGE_MARGIN else 0.0
+        if not (dx or dy):
+            return
+        self.view.pan(dx, dy)
+        self.apply_view()
+        self._move_drag(wx, wy)
+        self.page.update(self.surface, self.ghost_layer)
+
+    def _maybe_unfold_hovered(self) -> None:
+        drag = self.drag
+        if drag is None or drag.hover is None or time.monotonic() - drag.since < DRAG_HOVER_UNFOLD_DELAY:
+            return
+        node = drag.hover
+        drag.hover = None
+        self.toggle_fold(node)
+        if self.drag is not None:
+            self._move_drag(*self.drag.pointer)
+            self.page.update(self.ghost_layer)
 
     def tap_at(self, wx: float, wy: float) -> None:
         """Handles a click at window position `(wx, wy)`: folds or unfolds the node whose
@@ -548,6 +763,11 @@ class MapWindow:
         modifier = _modifier(event.key)
         if modifier is not None:
             self.held.add(modifier)
+        elif self.drag is not None:
+            # Every other key does nothing while a drag is live: the keyboard still
+            # reaches this handler mid-gesture, but only Escape has a meaning here.
+            if event.key == "Escape":
+                self._finish_drag(drop=False)
         elif self.text_edit is not None:
             # Every other key is the text field's own while it is open.
             if event.key == "Escape":

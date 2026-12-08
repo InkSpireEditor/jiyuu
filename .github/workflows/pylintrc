@@ -19,7 +19,7 @@ min-public-methods=0
 max-args=12
 
 # Maximum number of attributes for a class (see R0902).
-max-attributes=20
+max-attributes=24
 
 [MESSAGES CONTROL]
 # E1123/E1121 (unexpected-keyword-arg, too-many-function-args) are disabled because

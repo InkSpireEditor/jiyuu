@@ -2,6 +2,7 @@
 shapes a map is drawn with, in which colours, and what a click or a key does."""
 
 import asyncio
+import time
 from collections.abc import Callable, Coroutine
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 
 from jiyuu.document import Document, open_document
 from jiyuu.formats import mm
-from jiyuu.layout import CHECKBOX, CHECKBOX_DONE, LayoutSettings, Plane, layout
+from jiyuu.layout import CHECKBOX, CHECKBOX_DONE, LayoutSettings, Plane, Rect, layout
 from jiyuu.measure import FixedMeasurer
 from jiyuu import tasksync
 from jiyuu.model import MindMap, Node, Task, TaskLink
@@ -21,7 +22,7 @@ from jiyuu.theme import load_theme
 from jiyuu.ui.dialogs import FileNameDialog, TaskDialog
 from jiyuu.ui.export import ask_export
 from jiyuu.ui.app import MIN_FIELD_WIDTH, MapLayer, MapWindow, TextEdit, typed_character
-from jiyuu.ui.canvas import MapDrawing, marker_centre
+from jiyuu.ui.canvas import MapDrawing, drop_target, marker_centre
 from jiyuu.taskwarrior import Taskwarrior, TaskwarriorError
 
 from .stand_ins import FakeTaskwarrior
@@ -219,6 +220,94 @@ def test_node_at_and_marker_at_find_what_a_point_is_on() -> None:
     assert drawing.node_at(io_rect.x + 1, io_rect.y + 1) is None
 
 
+def _rects(root: Node) -> dict[Node, Rect]:
+    rects, _ = layout(root, MEASURER, SETTINGS)
+    return Plane().fit(rects, margin=40.0)
+
+
+def _middle(rect: Rect) -> tuple[float, float]:
+    return (rect.x + rect.width / 2, rect.y + rect.height / 2)
+
+
+def test_drop_target_over_a_nodes_middle_third_makes_it_the_last_child() -> None:
+    root, goals, _ = _tree()
+    rects = _rects(root)
+    io = goals.children[0]
+    target = drop_target(*_middle(rects[goals]), dragged=io, root=root, rects=rects)
+    assert target is not None
+    assert (target.parent, target.index, target.side, target.as_child, target.hovered) == (
+        goals, len(goals.children), None, True, goals,
+    )
+    assert target.highlight == rects[goals]
+
+
+def test_drop_target_over_a_nodes_top_or_bottom_third_is_a_sibling_there() -> None:
+    """Dropped on `Goals`'s own box, right on the side it is on: before it near the top,
+    after it near the bottom."""
+    root, goals, risks = _tree()
+    rects = _rects(root)
+    rect = rects[goals]
+    before = drop_target(rect.x + 1, rect.y + 1, dragged=risks, root=root, rects=rects)
+    after = drop_target(rect.x + 1, rect.y + rect.height - 1, dragged=risks, root=root, rects=rects)
+    assert before is not None and (before.parent, before.index, before.side, before.as_child) == (root, 0, "right", False)
+    assert after is not None and (after.parent, after.index, after.side, after.as_child) == (root, 1, "right", False)
+    assert before.hovered is goals and after.hovered is goals
+
+
+def test_drop_target_counts_siblings_without_the_dragged_one() -> None:
+    """`Extra`, on the same side as `Goals` and before it in `root.children`, is dragged to
+    just before `Goals`: its own position must not be counted, or `Goals`'s index among the
+    siblings `Editor.move_to` will see would be off by one."""
+    extra = Node(text="Extra", side="right")
+    goals = Node(text="Goals", side="right")
+    root = Node(text="Project", children=[extra, goals])
+    rects = _rects(root)
+    rect = rects[goals]
+    target = drop_target(rect.x + 1, rect.y + 1, dragged=extra, root=root, rects=rects)
+    assert target is not None and target.index == 0
+
+
+def test_drop_target_over_the_root_is_the_last_child_on_the_half_dropped_in() -> None:
+    root, goals, _ = _tree()
+    rects = _rects(root)
+    rect = rects[root]
+    left = drop_target(rect.x + 1, rect.y + rect.height / 2, dragged=goals, root=root, rects=rects)
+    right = drop_target(rect.x + rect.width - 1, rect.y + rect.height / 2, dragged=goals, root=root, rects=rects)
+    assert left is not None and (left.parent, left.side, left.as_child) == (root, "left", True)
+    assert right is not None and (right.parent, right.side, right.as_child) == (root, "right", True)
+
+
+def test_drop_target_over_empty_space_near_the_root_behaves_like_the_root() -> None:
+    """Only offered to a first-level node: empty space just outside the laid-out map still
+    counts as the root's own area, on whichever half it is in."""
+    root, goals, _ = _tree()
+    rects = _rects(root)
+    left = min(rect.x for rect in rects.values()) - 1
+    top = min(rect.y for rect in rects.values())
+    target = drop_target(left, top, dragged=goals, root=root, rects=rects)
+    assert target is not None and target.parent is root
+
+
+def test_drop_target_is_none_over_the_dragged_node_its_branch_or_far_away() -> None:
+    root, goals, _ = _tree()
+    rects = _rects(root)
+    io = goals.children[0]
+    assert drop_target(*_middle(rects[goals]), dragged=goals, root=root, rects=rects) is None
+    assert drop_target(*_middle(rects[io]), dragged=goals, root=root, rects=rects) is None
+    far = max(rect.x + rect.width for rect in rects.values()) + 10_000
+    assert drop_target(far, far, dragged=io, root=root, rects=rects) is None
+
+
+def test_drop_target_is_none_over_empty_space_for_a_node_not_first_level() -> None:
+    """A node that is not a child of the root is never offered a side to join."""
+    root, goals, _ = _tree()
+    rects = _rects(root)
+    io = goals.children[0]
+    left = min(rect.x for rect in rects.values()) - 1
+    top = min(rect.y for rect in rects.values())
+    assert drop_target(left, top, dragged=io, root=root, rects=rects) is None
+
+
 class _Task:
     """Stands in for a task started by `run_task`: records whether it was cancelled, and
     whether a test has run it."""
@@ -334,6 +423,55 @@ def _click(window: MapWindow, point: tuple[float, float]) -> None:
     window.tap_at(*window.view.to_window(*point))
 
 
+class _Point:
+    """Stands in for an `Offset`: only `x` and `y` are read."""
+
+    def __init__(self, x: float, y: float) -> None:
+        self.x = x
+        self.y = y
+
+
+class _ScaleStart:
+    """Stands in for a scale gesture's start event."""
+
+    def __init__(self, point: tuple[float, float], pointer_count: int = 1) -> None:
+        self.local_focal_point = _Point(*point)
+        self.pointer_count = pointer_count
+
+
+class _ScaleUpdate:
+    """Stands in for a scale gesture's update event."""
+
+    def __init__(
+        self, point: tuple[float, float], delta: tuple[float, float] = (0.0, 0.0), pointer_count: int = 1
+    ) -> None:
+        self.local_focal_point = _Point(*point)
+        self.focal_point_delta = _Point(*delta)
+        self.pointer_count = pointer_count
+
+
+class _ScaleEnd:
+    """Stands in for a scale gesture's end event: nothing on it is read."""
+
+
+def _drag_start(window: MapWindow, point: tuple[float, float], pointer_count: int = 1) -> None:
+    """Starts a drag (or a pan or zoom gesture, if `pointer_count` or Ctrl says otherwise)
+    at content point `point`."""
+    event = _ScaleStart(window.view.to_window(*point), pointer_count)
+    window._on_scale_start(cast(ft.ScaleStartEvent, event))  # pylint: disable=protected-access
+
+
+def _drag_update(window: MapWindow, point: tuple[float, float]) -> None:
+    """Moves the pointer to content point `point`, at the window position the view shows
+    it at."""
+    event = _ScaleUpdate(window.view.to_window(*point))
+    window._on_scale_update(cast(ft.ScaleUpdateEvent, event))  # pylint: disable=protected-access
+
+
+def _drag_end(window: MapWindow) -> None:
+    window._on_scale_end(cast(ft.ScaleEndEvent, _ScaleEnd()))  # pylint: disable=protected-access
+
+
 def test_window_redraw_fills_the_layer_with_the_map_at_the_view() -> None:
     """`MapWindow.redraw` lays the map out, puts the canvases on the layer, sizes the
     surface, the layer and the canvases to the plane it was laid out on, and places the
@@ -421,6 +559,100 @@ def test_clicking_empty_space_does_nothing() -> None:
     _click(window, (1.0, 1.0))
     assert window.selected is root
     assert page.updates == []
+
+
+def test_dragging_a_node_onto_another_moves_it_there_as_the_last_child() -> None:
+    """`I/O`, dragged onto `Risks`'s box and released, becomes `Risks`'s last child."""
+    root, goals, risks = _tree()
+    window, _ = _window(root)
+    io = goals.children[0]
+    _drag_start(window, _middle(window.rects[io]))
+    assert window.drag is not None and window.drag.node is io
+    _drag_update(window, _middle(window.rects[risks]))
+    _drag_end(window)
+    assert window.drag is None and window._drag_ghost.width == 0  # pylint: disable=protected-access
+    assert io not in goals.children and risks.children[-1] is io
+    assert window.selected is io
+
+
+def test_dragging_to_nowhere_in_particular_changes_nothing_on_drop() -> None:
+    root, goals, _ = _tree()
+    window, _ = _window(root)
+    io = goals.children[0]
+    before = list(goals.children)
+    _drag_start(window, _middle(window.rects[io]))
+    _drag_update(window, (-100_000.0, -100_000.0))
+    assert window.drag is not None and window.drag.target is None
+    _drag_end(window)
+    assert window.drag is None
+    assert goals.children == before
+
+
+def test_escape_cancels_a_drag_leaving_the_tree_and_selection_as_they_were() -> None:
+    root, goals, risks = _tree()
+    window, _ = _window(root)
+    window.select(goals)
+    io = goals.children[0]
+    before = list(goals.children)
+    _drag_start(window, _middle(window.rects[io]))
+    _drag_update(window, _middle(window.rects[risks]))
+    _press(window, "Escape")
+    assert window.drag is None and window._drag_ghost.width == 0  # pylint: disable=protected-access
+    assert goals.children == before
+    assert window.selected is goals  # not the root: a plain Escape would have selected it
+
+
+def test_a_drag_does_not_start_on_the_root_with_ctrl_held_or_with_two_pointers() -> None:
+    root, goals, _ = _tree()
+    window, _ = _window(root)
+    _drag_start(window, _middle(window.rects[root]))
+    assert window.drag is None
+    window.held.add("Control")
+    _drag_start(window, _middle(window.rects[goals]))
+    assert window.drag is None
+    window.held.discard("Control")
+    _drag_start(window, _middle(window.rects[goals]), pointer_count=2)
+    assert window.drag is None
+
+
+def test_dragging_starting_on_empty_space_still_pans() -> None:
+    """With no node under the pointer, a one-pointer drag is today's pan, unaffected."""
+    root, _, _ = _tree()
+    window, _ = _window(root)
+    _drag_start(window, (-1.0, -1.0))
+    assert window.drag is None
+    before = (window.view.x, window.view.y)
+    event = _ScaleUpdate(window.view.to_window(-1.0, -1.0), delta=(5.0, 7.0))
+    window._on_scale_update(cast(ft.ScaleUpdateEvent, event))  # pylint: disable=protected-access
+    assert (window.view.x, window.view.y) != before
+
+
+def test_drag_pans_the_view_when_held_near_the_windows_edge() -> None:
+    root, goals, _ = _tree()
+    window, _ = _window(root)
+    io = goals.children[0]
+    _drag_start(window, _middle(window.rects[io]))
+    assert window.drag is not None
+    window.drag.pointer = (1.0, 300.0)  # window position, near the left edge
+    before = window.view.x
+    window._pan_for_drag_edge()  # pylint: disable=protected-access
+    assert window.view.x > before
+
+
+def test_drag_unfolds_a_node_hovered_over_for_long_enough() -> None:
+    root, goals, risks = _tree()
+    window, _ = _window(root)
+    io = goals.children[0]
+    _drag_start(window, _middle(window.rects[io]))
+    _drag_update(window, _middle(window.rects[risks]))
+    assert window.drag is not None and window.drag.hover is risks and risks.folded
+
+    window._maybe_unfold_hovered()  # pylint: disable=protected-access
+    assert risks.folded  # not long enough yet
+
+    window.drag.since = time.monotonic() - 10
+    window._maybe_unfold_hovered()  # pylint: disable=protected-access
+    assert not risks.folded and window.drag.hover is None
 
 
 def test_escape_selects_the_root_and_centres_on_it() -> None:

@@ -167,6 +167,85 @@ def test_set_side_rejects_anything_but_left_or_right() -> None:
         Editor(root).set_side(_find(root, "Goals"), "up")
 
 
+def test_move_to_reparents_a_node_as_the_last_child() -> None:
+    """`Qux` moves out of `Risks` and into `Plans`, which had no children; its side, a
+    child's own, becomes `None`."""
+    root = _tree()
+    qux, plans, risks = _find(root, "Qux"), _find(root, "Plans"), _find(root, "Risks")
+    assert Editor(root).move_to(qux, plans, 0) is qux
+    assert _texts(plans) == ["Qux"] and _texts(risks) == [] and qux.side is None
+
+
+def test_move_to_reorders_among_the_same_parents_children() -> None:
+    root = _tree()
+    goals, baz = _find(root, "Goals"), _find(root, "Baz")
+    Editor(root).move_to(baz, goals, 0)
+    assert _texts(goals) == ["Baz", "Foo", "Bar"]
+
+
+def test_move_to_an_index_past_the_end_means_last() -> None:
+    root = _tree()
+    goals, foo = _find(root, "Goals"), _find(root, "Foo")
+    Editor(root).move_to(foo, goals, 1000)
+    assert _texts(goals) == ["Bar", "Baz", "Foo"]
+
+
+def test_move_to_the_root_sides_the_node_and_counts_only_its_own_sides_siblings() -> None:
+    """`Qux` becomes the root's first child on the right, ahead of `Goals` and `Plans`, who
+    keep their own order; `Risks`, on the left, is untouched."""
+    root = _tree()
+    qux = _find(root, "Qux")
+    Editor(root).move_to(qux, root, 0, "right")
+    assert qux.side == "right"
+    assert [c.text for c in root.children if c.side == "right"] == ["Qux", "Goals", "Plans"]
+    assert [c.text for c in root.children if c.side == "left"] == ["Risks"]
+
+
+def test_move_to_the_root_can_change_a_first_level_nodes_side() -> None:
+    """`Goals`, with its children, moves from the right to the left, ahead of `Risks`."""
+    root = _tree()
+    goals = _find(root, "Goals")
+    Editor(root).move_to(goals, root, 0, "left")
+    assert goals.side == "left"
+    assert [c.text for c in root.children if c.side == "left"] == ["Goals", "Risks"]
+    assert [c.text for c in root.children if c.side == "right"] == ["Plans"]
+    assert _texts(goals) == ["Foo", "Bar", "Baz"]  # its own children are untouched
+
+
+def test_move_to_unfolds_a_folded_destination() -> None:
+    """Moving `Baz` into folded `Risks` unfolds it, so `Baz` is not hidden by a fold it had
+    no part in — the same reason `add_child` already unfolds the node it adds to."""
+    root = _tree()
+    baz, risks = _find(root, "Baz"), _find(root, "Risks")
+    risks.folded = True
+    Editor(root).move_to(baz, risks, 0)
+    assert not risks.folded
+
+
+def test_move_to_rejects_moving_the_root() -> None:
+    root = _tree()
+    assert Editor(root).move_to(root, _find(root, "Goals"), 0) is root
+    assert Editor(root).undo_stack == []
+
+
+def test_move_to_rejects_moving_a_node_into_its_own_subtree() -> None:
+    """A node cannot become its own child, or the child of anything already under it."""
+    root = _tree()
+    goals, foo = _find(root, "Goals"), _find(root, "Foo")
+    assert Editor(root).move_to(goals, goals, 0) is goals
+    assert Editor(root).move_to(goals, foo, 0) is goals
+    assert Editor(root).undo_stack == []
+
+
+def test_move_to_can_be_undone() -> None:
+    root = _tree()
+    qux, plans = _find(root, "Qux"), _find(root, "Plans")
+    editor = Editor(root)
+    editor.move_to(qux, plans, 0)
+    assert editor.undo() is qux
+    assert _texts(_find(root, "Risks")) == ["Qux"] and _texts(plans) == []
+
+
 @pytest.mark.parametrize(
     ("command", "text"),
     [
@@ -182,6 +261,8 @@ def test_set_side_rejects_anything_but_left_or_right() -> None:
         (lambda editor, node: editor.rename(node, " Foo "), "Foo"),  # same text once stripped
         (lambda editor, node: editor.set_side(node, "right"), "Goals"),  # already right
         (lambda editor, node: editor.set_side(node, "left"), "Foo"),  # not first-level
+        (lambda editor, node: editor.move_to(node, editor.root, 1, "right"), "Plans"),  # already there
+        (lambda editor, node: editor.move_to(node, editor.root, 0), "Project"),  # the root
     ],
 )
 def test_a_command_that_changes_nothing_records_nothing(command, text: str) -> None:
