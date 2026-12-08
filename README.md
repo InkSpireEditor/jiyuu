@@ -114,8 +114,14 @@ which is turned into a date when the dialog is saved. Ctrl+D, or a click on the 
 ticks a task done.
 
 Each task is kept as a task in taskwarrior 2.6 or later, so that `task` and taskwarrior-tui
-list it, with the map's file name as its project: `task project:map list` lists the tasks of
-`map.ink`. Each task also records the map's full path in an attribute `jiyuumap`. An open
+list it. Its project is the map's file name followed by the nodes above the task, the root
+left out, joined with dots: a task under `Goals`, under `Risks`, in `map.ink` has the project
+`map.Goals.Risks`. Taskwarrior reads each dot as a subproject, so `task project:map list`
+lists every task of `map.ink`, `task project:map.Goals list` the tasks under `Goals`, and
+`task projects` prints the map's branches with their task counts. A dot in a node's text is
+written as `_` in the project (a node `v1.2 plan` gives `map.v1_2 plan`), so that it does
+not make one more level; the node itself keeps its dot. Each task also records the map's
+full path in an attribute `jiyuumap`. An open
 window syncs its map with taskwarrior after each save and every minute;
 `jiyuu task-sync map.ink` does the same for a map that is not open, and can be run from
 cron:
@@ -140,7 +146,9 @@ What a sync does:
 
 A sync changes only what the map sets in a task: its description, status, due date, priority,
 project and `jiyuumap`. Tags, annotations and anything else added in taskwarrior are kept. A
-task created in taskwarrior is not added to any map.
+project changed in taskwarrior is set back from the map at the next sync; moving or renaming
+a node in the map changes the project of every task below it. A task created in taskwarrior
+is not added to any map.
 
 A task that taskwarrior finds urgent is drawn in red: one whose urgency is at least 9, the
 urgency taskwarrior gives a task due today with no priority, or the value set with

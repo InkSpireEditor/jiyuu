@@ -94,6 +94,9 @@ Status values: `todo`, `in progress`, `done`, `blocked: <reason>`.
 | The drag's ghost and highlight are two controls made once and kept, sized to nothing while invisible, never added to or removed from `ghost_layer.controls` (step 26) | Doing that per drag blanked the whole window for a frame or more every time — a client-side cost of changing the control tree itself, confirmed to not be a Python-side redraw by instrumenting every drag handler and `redraw`; the same reason `MapDrawing` already keeps a node's shapes rather than adding and removing them |
 | `ghost_layer` is pinned to all four edges (`left=top=right=bottom=0`) rather than given `expand=True` (step 26) | `expand=True` still left the map blank from the first frame: `self.surface`, which sets its own `left`/`top` to pan, is a positioned child of the outer `Stack`; with `ghost_layer` the only non-positioned one, that `Stack` sized itself by `ghost_layer` alone, collapsing the map. All four edges pins it as positioned too, the same way `self.surface` already was, restoring the Stack's own size |
 | `.github/workflows/pylintrc`'s `max-attributes` raised from 20 to 24 (step 26) | `MapWindow` gained four attributes of its own, `drag`, `ghost_layer`, `_drag_ghost` and `_drag_highlight`, for the drag feature |
+| A task's taskwarrior project is the map's file name, then the texts of the nodes above it but the root's, joined with dots (step 27) | Taskwarrior reads the dots as subprojects: `project:<file>` still lists the whole map, `task projects` prints its tree; the file name already names the map, so the root's text would repeat it |
+| A dot in a node's text is written `_` in the project, and only there (step 27) | Taskwarrior would read it as one more level; the node's text, the window and the `.ink` file keep the dot |
+| The project is written from the map at every sync and never copied back (step 27) | It is derived from the tree; a project changed in taskwarrior has no node text to go to |
 
 ## The `.ink` map file
 
@@ -2602,6 +2605,48 @@ text; the uuid and `synced` are made up):
         starting on empty space still pans; the edge-pan and hover-unfold timer methods,
         called directly rather than through the real timer, which a fake page never runs.
 - Done when: the tests pass, and the user has tried dragging a node in `jiyuu open`.
+
+### Step 27: A task's place in the map as its taskwarrior project
+
+- [x] Status: `done`
+- Depends on: 21.
+- Asked by the user: a task in taskwarrior showed only its node's text, with nothing saying
+  where in the map it was. Decided with the user, among an annotation, a `jiyuupath`
+  attribute, a prefix to the description and a dotted project: the dotted project, the
+  full path, the root left out, a dot in a node's text written `_` in the project only, no
+  other change (annotations from children, dependencies from subtasks and tags from
+  ancestors were offered and left out).
+- Tasks:
+  - [x] `tasksync.task_project(map_path, ancestors)`: the file name without its suffix, then
+        each ancestor's text but the root's, whitespace collapsed, `.` written `_`, an
+        empty one skipped, joined with `.`. `task_json` takes the project; `_Run.add`
+        computes it from `TaskState.ancestors`. Never read back into the map. No change
+        to the `.ink` format.
+  - [x] Module docstring of `jiyuu/tasksync.py` and README's "Tasks and taskwarrior": the
+        dotted project, `task project:map.Goals list`, `task projects`, the `_`, a project
+        changed in taskwarrior set back at the next sync.
+- Tests:
+  - [x] `tests/test_tasksync.py`: the first sync's projects (`example.Goals`,
+        `example.Goals.Baz`); `task_project` on a child of the root, one and two levels, a
+        dot, dots, whitespace and an empty text; a task under a task; a dot changed in the
+        project only, not in the description or the node; a node moved and its parent
+        renamed changing the project and nothing else; a project changed in taskwarrior set
+        back; a moved map's stem.
+  - [x] `tests/test_taskwarrior.py`, against the real `task`: a project with levels and a
+        space exported as imported.
+  - [x] `tests/test_cli.py`: `task-sync`'s project, and against the real `task`,
+        `project:tasks` listing a task of project `tasks.Goals`.
+- Done when: the tests pass, and the user, with `TASKRC`/`TASKDATA` in the scratchpad, runs
+  `jiyuu task-sync` on a copy of `docs/example.ink` and sees the dotted projects in `task
+  list` and `task projects`, `task project:example list` still listing every task; moves a
+  task node in the window and sees its project change after the save.
+  All three gates pass (586 tests, pylint 10.00, ty clean). Run against taskwarrior 3.5 in
+  the scratchpad on a placeholder map: `task projects` showed `example`, `Goals`, `v1_2 plan`
+  and `Risks` as levels, and `project:example.Goals` counted the 2 pending tasks below `Goals`.
+  Hand check by the user, 2026-12-08, on one of their own maps: the first `jiyuu task-sync`
+  set the new projects, and a window still running the installed 1.1.0 set them back to the
+  file name at its next sync a minute later. Not a fault of this step: two versions syncing
+  one map each write their own project. Accepted by the user ("Looks good for now").
 
 ## Later (not scheduled)
 

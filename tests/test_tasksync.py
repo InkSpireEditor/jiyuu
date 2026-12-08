@@ -71,9 +71,10 @@ def test_a_first_sync_creates_every_task_and_links_its_node() -> None:
         "status": "pending",
         "due": "20261024T220000Z",  # local midnight, UTC+2 on that day here
         "priority": "H",
-        "project": "example",
+        "project": "example.Goals",
         "jiyuumap": "/maps/example.ink",
     }
+    assert _task(mindmap, tw, "Qux")["project"] == "example.Goals.Baz"
     assert _task(mindmap, tw, "Bar")["status"] == "completed"
     link = _find(mindmap, "Foo").task_link
     assert link == TaskLink(foo["uuid"], foo["modified"], "Foo", Task(due="2026-10-25", priority="H"))
@@ -251,7 +252,67 @@ def test_a_moved_map_updates_the_project_and_path_of_its_tasks() -> None:
     mindmap, tw = _synced()
     tasksync.sync(mindmap, cast(Taskwarrior, tw), Path("/elsewhere/renamed.ink"), EARLY)
     foo = _task(mindmap, tw, "Foo")
-    assert (foo["project"], foo["jiyuumap"]) == ("renamed", "/elsewhere/renamed.ink")
+    assert (foo["project"], foo["jiyuumap"]) == ("renamed.Goals", "/elsewhere/renamed.ink")
+
+
+@pytest.mark.parametrize(
+    ("above", "project"),
+    [
+        ([], "example"),
+        (["Goals"], "example.Goals"),
+        (["Goals", "Risks"], "example.Goals.Risks"),
+        (["v1.2 plan"], "example.v1_2 plan"),
+        (["Goals", "a.b.c", "Foo"], "example.Goals.a_b_c.Foo"),
+        (["  two   spaces "], "example.two spaces"),
+        (["Goals", "", "Foo"], "example.Goals.Foo"),
+    ],
+    ids=["child of the root", "one level", "two levels", "a dot", "dots", "whitespace", "empty text"],
+)
+def test_the_project_is_the_file_name_and_the_nodes_above_but_the_root(above: list[str], project: str) -> None:
+    ancestors = (Node(text="Project"), *(Node(text=text) for text in above))
+    assert tasksync.task_project(MAP, ancestors) == project
+
+
+def test_a_task_under_a_task_has_that_task_in_its_project() -> None:
+    mindmap, tw = _map(), FakeTaskwarrior()
+    _find(mindmap, "Foo").children.append(Node(text="Sub", task=Task()))
+    _sync(mindmap, tw)
+    assert _task(mindmap, tw, "Sub")["project"] == "example.Goals.Foo"
+
+
+def test_a_dot_in_a_node_s_text_is_changed_only_in_the_project() -> None:
+    mindmap, tw = _map(), FakeTaskwarrior()
+    _find(mindmap, "Baz").text = "v1.2 plan"
+    _find(mindmap, "Qux").text = "Read v1.2 notes"
+    _sync(mindmap, tw)
+    qux = _task(mindmap, tw, "Read v1.2 notes")
+    assert (qux["project"], qux["description"]) == ("example.Goals.v1_2 plan", "Read v1.2 notes")
+    assert _find(mindmap, "v1.2 plan").text == "v1.2 plan"
+
+
+def test_a_node_moved_or_renamed_above_a_task_changes_its_project_only() -> None:
+    mindmap, tw = _synced()
+    goals, qux = _find(mindmap, "Goals"), _find(mindmap, "Qux")
+    _find(mindmap, "Baz").children.remove(qux)
+    goals.children.append(qux)
+    goals.text = "Aims"
+    link = qux.task_link
+    result = _sync(mindmap, tw, LATE)
+    stored = _task(mindmap, tw, "Qux")
+    assert (stored["project"], stored["description"]) == ("example.Aims", "Qux")
+    assert (result.created, result.sent, result.copied, result.deleted) == (0, 0, 0, 0)
+    assert link is not None and qux.task_link is not None
+    assert (qux.text, qux.task, qux.task_link.uuid, qux.task_link.text) == ("Qux", link.task, link.uuid, link.text)
+
+
+def test_a_project_changed_in_taskwarrior_is_written_again_from_the_map() -> None:
+    mindmap, tw = _synced()
+    uuid = cast(TaskLink, _find(mindmap, "Foo").task_link).uuid
+    tw.edit(uuid, project="elsewhere")
+    tw.tick()
+    _sync(mindmap, tw)
+    assert tw.tasks[uuid]["project"] == "example.Goals"
+    assert _find(mindmap, "Foo").text == "Foo"
 
 
 def test_urgency_is_reported_for_tasks_not_done() -> None:

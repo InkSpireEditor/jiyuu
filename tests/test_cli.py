@@ -470,7 +470,7 @@ def test_task_sync_creates_the_tasks_and_writes_their_links(tmp_path: Path, monk
     result = runner.invoke(app, ["task-sync", str(path)])
     assert result.exit_code == 0
     assert "tasks: 2 created" in result.stdout and "written" in result.stdout
-    assert {task["project"] for task in tw.tasks.values()} == {"tasks"}
+    assert {task["project"] for task in tw.tasks.values()} == {"tasks.Goals"}
     text = path.read_text(encoding="utf-8")
     assert text.count('kind: "task"') == 2
 
@@ -519,7 +519,8 @@ def test_task_sync_with_the_real_taskwarrior(tmp_path: Path) -> None:
     assert runner.invoke(app, ["task-sync", str(path)]).exit_code == 0
     tw = Taskwarrior()
     pending = [task for task in json.loads(tw.run(["project:tasks", "export"])) if task["status"] == "pending"]
-    assert [task["description"] for task in pending] == ["Foo"]
+    # `project:tasks` matches the subproject `tasks.Goals` the tasks are in.
+    assert [(task["description"], task["project"]) for task in pending] == [("Foo", "tasks.Goals")]
     tw.run([pending[0]["uuid"], "done"])
     assert runner.invoke(app, ["task-sync", str(path)]).exit_code == 0
     assert "    - [x] Foo  due:2026-10-25 priority:H\n" in path.read_text(encoding="utf-8")

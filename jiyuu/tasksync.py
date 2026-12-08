@@ -17,10 +17,18 @@ record:
 - A node that is no longer a task, and a link whose node is gone from the map
   (`MindMap.orphan_tasks`), have their task deleted in taskwarrior, and the link dropped.
 
-Every task also gets the map's file name without its suffix as its `project`, and the map's
-absolute path in an attribute `jiyuumap`, which taskwarrior keeps although it does not know
-it: `task project:example list`, or `task jiyuumap:/path/to/example.ink list`, lists one
-map's tasks. A task created in taskwarrior is not added to any map.
+Every task gets as its `project` the map's file name without its suffix, followed by the
+texts of the nodes above the task, the root's left out, joined with dots (`task_project`):
+a task under `Goals`, under `Risks`, in `example.ink` gets `example.Goals.Risks`.
+Taskwarrior reads each dot as one more level of subproject, so `task project:example list`
+lists every task of the map, `task project:example.Goals list` the tasks of one branch, and
+`task projects` prints the map's tree. A dot in a node's text would make one more level, so
+it is written as `_` in the project; the node's text itself is not changed. The project is
+written from the map at every sync and never read back: one changed in taskwarrior is
+replaced at the next sync. Every task also gets the map's absolute path in an attribute
+`jiyuumap`, which taskwarrior keeps although it does not know it: `task
+jiyuumap:/path/to/example.ink list` lists one map's tasks. A task created in taskwarrior is
+not added to any map.
 
 A sync makes three `task` commands: one `task export` of every linked task, one `task
 import` of every task with jiyuu's attributes changed in taskwarrior's own JSON (so that
@@ -169,15 +177,34 @@ def _deleted(stored: dict) -> dict:
     return {**_importable(stored), "status": "deleted"}
 
 
-def task_json(stored: dict, task_uuid: str, text: str, task: Task, map_path: Path) -> dict:
-    """The JSON to import for a task with `text` and `task`, from map `map_path`: `stored`,
-    taskwarrior's own JSON for it (empty for a new task), with jiyuu's attributes set.
+def task_project(map_path: Path, ancestors: tuple[Node, ...]) -> str:
+    """The taskwarrior project of a task whose nodes above it are `ancestors`, root first,
+    in the map at `map_path`: the file name without its suffix, then each ancestor's text
+    but the root's, joined with dots.
+
+    Taskwarrior splits a project at each dot into nested subprojects, so a dot inside a
+    node's text is written as `_`, which keeps that node one level. A text's runs of
+    whitespace are written as one space, as a description is read back by `map_values`; an
+    ancestor with no text left is skipped, so that the project has no empty level.
+    """
+    parts = [map_path.stem]
+    for ancestor in ancestors[1:]:
+        part = " ".join(ancestor.text.split()).replace(".", "_")
+        if part:
+            parts.append(part)
+    return ".".join(parts)
+
+
+def task_json(stored: dict, task_uuid: str, text: str, task: Task, map_path: Path, project: str) -> dict:
+    """The JSON to import for a task with `text` and `task`, from map `map_path`, in
+    taskwarrior project `project`: `stored`, taskwarrior's own JSON for it (empty for a new
+    task), with jiyuu's attributes set.
 
     A due date that already means `task.due` is kept as taskwarrior wrote it, so that a due
     time with seconds, set in taskwarrior, is not changed by being sent back to the minute.
     """
     data = _importable(stored)
-    data.update(uuid=task_uuid, description=text, project=map_path.stem)
+    data.update(uuid=task_uuid, description=text, project=project)
     data[MAP_ATTRIBUTE] = str(map_path)
     if task.done:
         if data.get("status") != "completed":
@@ -241,7 +268,8 @@ class _Run:
             return
         stored = self.exported.get(task_uuid)
         text, task = self._values(state, state.task, stored)
-        self.imports.append(task_json(stored or {}, task_uuid, text, task, self.map_path))
+        project = task_project(self.map_path, state.ancestors)
+        self.imports.append(task_json(stored or {}, task_uuid, text, task, self.map_path, project))
         self.kept[task_uuid] = (state, text, task)
 
     def _values(self, state: TaskState, current: Task, stored: dict | None) -> tuple[str, Task]:

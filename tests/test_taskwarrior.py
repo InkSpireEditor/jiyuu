@@ -68,6 +68,15 @@ def test_import_then_export_by_uuid() -> None:
 
 
 @needs_task
+def test_a_project_with_levels_and_spaces_is_kept_as_imported() -> None:
+    """A task's project, as a sync writes it: dots between levels, spaces kept."""
+    tw = Taskwarrior()
+    tw.import_tasks([{"uuid": UUID, "description": "Foo", "status": "pending", "project": "example.Goals.v1_2 plan"}])
+    (task,) = tw.export([UUID])
+    assert task["project"] == "example.Goals.v1_2 plan"
+
+
+@needs_task
 def test_import_replaces_the_whole_task_and_skips_an_unchanged_one() -> None:
     """The two facts the sync is built on (see the module's docstring)."""
     tw = Taskwarrior()
