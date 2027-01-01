@@ -202,10 +202,13 @@ Each `nodes` line is keyed by an id computed from the node's text and the text o
 above it. Renaming or moving a node in a text editor changes its id, so its line no longer
 applies: the node opens unfolded, and its side is chosen again.
 
-The section syntax is that of [inkspire-api](https://github.com/InkSpireEditor/inkspire-api)'s
-`.ink` files (see its `docs/ink-format.md`); jiyuu's copy of the grammar is in
-[`jiyuu/formats/ink.py`](jiyuu/formats/ink.py). jiyuu writes `kind: mindmap` in the `meta`
-section, to tell a map apart from other `.ink` files.
+`.ink` is a general format for plain text in named sections, read and written by the
+[inkfile](https://github.com/InkSpireEditor/inkfile) library and described in its
+[`docs/ink_format.md`](https://github.com/InkSpireEditor/inkfile/blob/main/docs/ink_format.md).
+jiyuu adds three things to it: `kind: mindmap` in the `meta` section, which tells a map apart
+from other `.ink` files; the indented list in the `body` section; and the `nodes` section.
+Other keys and sections are kept as they are. The `meta` section also keeps its comments and
+layout, unless jiyuu has to add a missing `kind` to it.
 
 ## Limitations
 

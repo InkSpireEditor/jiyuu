@@ -59,15 +59,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import yaml
-
 from ..model import MindMap, Node, Task, TaskLink, node_id, path_of, walk
 from . import body, ink
-from .ink import WARNING, Problem
+from .ink import KIND, KIND_KEY, WARNING, Problem
 
-#: The `ink:meta` key and value that mark a `.ink` file as a map.
-KIND_KEY = "kind"
-KIND = "mindmap"
 #: The `kind` of a task entry in `ink:nodes`.
 TASK_KIND = "task"
 #: The keys of a task entry, in the order they are written.
@@ -79,7 +74,7 @@ def _fence_line_number(text: str, name: str) -> int:
     fence opens it. The last, because a section opened twice keeps its last occurrence."""
     numbers = [
         number
-        for number, line in enumerate(text.splitlines(), start=1)
+        for number, line in enumerate(ink.split_lines(text), start=1)
         if ink.section_name(line) == name
     ]
     return numbers[-1] if numbers else 0
@@ -92,16 +87,9 @@ def read_nodes_section(text: str) -> tuple[dict[str, dict[str, str]], list[Probl
     mapping, gives no entries at all. An entry whose value is not a mapping, or a field
     whose value is not a single string, is left out and reported.
     """
-    try:
-        loaded = yaml.load(text, Loader=yaml.BaseLoader)
-    except yaml.YAMLError as error:
-        mark = getattr(error, "problem_mark", None)
-        line = mark.line + 1 if mark is not None else 1
-        return {}, [Problem(line, WARNING, "the nodes section is not valid YAML; every node gets defaults")]
+    loaded, unread = ink.read_keyed(text)
     if loaded is None:
-        return {}, []
-    if not isinstance(loaded, dict):
-        return {}, [Problem(1, WARNING, "the nodes section is not a mapping; every node gets defaults")]
+        return {}, [Problem(p.line, p.level, f"ink:nodes: {p.message}; every node gets defaults") for p in unread]
 
     entries: dict[str, dict[str, str]] = {}
     problems: list[Problem] = []
@@ -121,11 +109,12 @@ def read_nodes_section(text: str) -> tuple[dict[str, dict[str, str]], list[Probl
 def render_nodes_section(entries: dict[str, dict[str, str]]) -> str:
     """`entries` as the text of an `ink:nodes` section: one line per entry, in the order
     given, every key and value quoted by `json.dumps`, which YAML reads as a quoted string."""
-    lines = []
-    for key, fields in entries.items():
-        mapping = ", ".join(f"{name}: {json.dumps(value)}" for name, value in fields.items())
-        lines.append(f"{json.dumps(key)}: {{{mapping}}}\n")
-    return "".join(lines)
+    return ink.render_keyed(
+        {
+            key: "{" + ", ".join(f"{name}: {json.dumps(value)}" for name, value in fields.items()) + "}"
+            for key, fields in entries.items()
+        }
+    )
 
 
 def read_task_link(fields: dict[str, str]) -> TaskLink | None:
@@ -219,14 +208,23 @@ def build_nodes_section(root: Node, orphan_tasks: list[TaskLink] | None = None) 
 
 
 def _kind_problems(text: str, document: ink.Document) -> list[Problem]:
-    """A warning when `text` is not marked as a map: its `kind` names something else, or it
-    has no fences at all and so no `meta` to say what it is."""
-    kind = document.metadata.get(KIND_KEY)
-    if kind is not None and kind != KIND:
-        return [Problem(1, WARNING, f"ink:meta says kind: {kind}, not {KIND}; read as a map anyway")]
-    if kind is None and document.body == text:
+    """A warning when `text` has no fences at all, and so no `meta` to say it is a map."""
+    if document.body == text:
         return [Problem(1, WARNING, f"no ink:meta '{KIND_KEY}: {KIND}'; read as a map anyway")]
     return []
+
+
+def _marked_as_map(meta: dict[str, object], header: str | None) -> dict[str, object]:
+    """A copy of `meta` with `kind: mindmap` added if it has no `kind`.
+
+    Nothing is added when `header`, the text `meta` was read from, holds something but no
+    key could be read from it, because of a typing mistake for example. `meta` then stays
+    empty, which makes `ink.render` write that text back as it is instead of replacing it.
+    """
+    marked = dict(meta)
+    if marked or not (header or "").strip():
+        marked.setdefault(KIND_KEY, KIND)
+    return marked
 
 
 def read(text: str) -> tuple[MindMap | None, list[Problem]]:
@@ -235,9 +233,10 @@ def read(text: str) -> tuple[MindMap | None, list[Problem]]:
     The tree comes from the body, with each node's folding, side, task link and other
     fields from `ink:nodes`, and the task links whose node was not found in
     `MindMap.orphan_tasks`. `meta` becomes `MindMap.meta`, with `kind: mindmap` added if
-    missing, and every section other than `body` and `nodes` is kept as text, to be written
-    back as it was. Problems with the sections, the body and `ink:nodes` are numbered by line in the
-    whole file, in line order. The map is `None` only when the body holds no tree.
+    missing (unless the section holds something that cannot be read), its text becomes
+    `MindMap.header`, and every section other than `body` and `nodes` is kept as text, to be
+    written back as it was. Problems with the sections, the body and `ink:nodes` are numbered
+    by line in the whole file, in line order. The map is `None` only when the body holds no tree.
     """
     document = ink.parse(text)
     root, body_problems = body.read(document.body)
@@ -255,10 +254,11 @@ def read(text: str) -> tuple[MindMap | None, list[Problem]]:
     problems.sort(key=lambda problem: (problem.line, problem.level))
     if root is None:
         return None, problems
-    meta = dict(document.metadata)
-    meta.setdefault(KIND_KEY, KIND)
+    meta = _marked_as_map(document.metadata, document.header)
     other = {name: section for name, section in document.sections.items() if name != ink.SECTION_NODES}
-    return MindMap(root=root, meta=meta, other_sections=other, orphan_tasks=orphans), problems
+    return MindMap(
+        root=root, meta=meta, header=document.header, other_sections=other, orphan_tasks=orphans
+    ), problems
 
 
 def load(path: Path) -> tuple[MindMap | None, list[Problem]]:
@@ -269,12 +269,11 @@ def load(path: Path) -> tuple[MindMap | None, list[Problem]]:
 
 def dump(mindmap: MindMap) -> str:
     """`mindmap` as the text of an `.ink` file: `meta` (with `kind: mindmap` added if
-    missing), the tree as the body, every other section it was read with, and last
-    `ink:nodes`, left out when no node has anything to record."""
-    meta = dict(mindmap.meta)
-    meta.setdefault(KIND_KEY, KIND)
+    missing, and in the text it was read from if its values are the same), the tree as the
+    body, every other section it was read with, and last `ink:nodes`, left out when no node has anything to record."""
+    meta = _marked_as_map(mindmap.meta, mindmap.header)
     sections = dict(mindmap.other_sections)
     nodes_text = render_nodes_section(build_nodes_section(mindmap.root, mindmap.orphan_tasks))
     if nodes_text:
         sections[ink.SECTION_NODES] = nodes_text
-    return ink.render(meta, body.write(mindmap.root), sections)
+    return ink.render(meta, body.write(mindmap.root), sections, header=mindmap.header)

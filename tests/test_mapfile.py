@@ -138,7 +138,7 @@ def test_another_kind_is_warned_about_and_kept() -> None:
     mindmap, problems = mapfile.read("===== ink:meta\nkind: note\n===== ink:body\n- Project\n")
     assert mindmap is not None
     assert mindmap.meta["kind"] == "note"
-    assert [p.line for p in problems] == [1]
+    assert [p.line for p in problems] == [2]
     assert "kind: note" in problems[0].message
 
 
@@ -285,3 +285,46 @@ def test_a_task_entry_with_no_uuid_is_reported_and_dropped() -> None:
     goals = mindmap.root.children[0]
     assert (goals.task_link, goals.extra) == (None, {"x": "1"})
     assert [(p.line, p.level) for p in problems] == [(5, "warning")] and "no uuid" in problems[0].message
+
+
+def test_a_header_keeps_its_comments_and_layout_when_the_tree_changes() -> None:
+    """Only the body is different after a node is added."""
+    header = "===== ink:meta\nkind: mindmap\n# A comment\ncolors: {status: {blocked: red}}\n"
+    mindmap, problems = mapfile.read(f"{header}===== ink:body\n- Project\n")
+    assert mindmap is not None and not problems
+    mindmap.root.children.append(Node(text="Goals"))
+    assert mapfile.dump(mindmap) == f"{header}===== ink:body\n- Project\n  - Goals\n"
+
+
+def test_a_header_that_cannot_be_read_is_written_back() -> None:
+    """A missing brace is reported, and saving the map does not delete the header."""
+    text = "===== ink:meta\nkind: mindmap\ncolors: {status: {blocked: red}\n===== ink:body\n- Project\n"
+    mindmap, problems = mapfile.read(text)
+    assert mindmap is not None
+    assert [p.level for p in problems] == ["error"]
+    assert mapfile.dump(mindmap) == text
+
+
+def test_an_empty_header_is_given_the_kind() -> None:
+    """There is nothing in it to lose."""
+    mindmap, _ = mapfile.read("===== ink:meta\n\n===== ink:body\n- Project\n")
+    assert mindmap is not None
+    assert mapfile.dump(mindmap) == "===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n"
+
+
+def test_a_line_separator_inside_a_text_does_not_end_the_line() -> None:
+    """U+2028 is a character like any other: one node, and no section opened after it."""
+    text = "===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n  - Foo\u2028===== ink:nodes\n"
+    mindmap, problems = mapfile.read(text)
+    assert mindmap is not None and not problems
+    assert [node.text for node in mindmap.root.children] == ["Foo\u2028===== ink:nodes"]
+    assert mapfile.dump(mindmap) == text
+
+
+def test_an_emoji_in_a_task_link_reads_back_the_same() -> None:
+    """So the link's text still equals the node's, and the task does not look changed."""
+    link = TaskLink(uuid="0b6c4e2a-5d1f-4c3e-9a7b-2f8e6d4c1a90", synced="20261019T211745Z", text="Foo \U0001f600", task=Task())
+    node = Node(text="Foo \U0001f600", task=Task(), task_link=link)
+    mindmap, _ = mapfile.read(mapfile.dump(MindMap(root=Node(text="Project", children=[node]))))
+    assert mindmap is not None
+    assert mindmap.root.children[0].task_link == link
