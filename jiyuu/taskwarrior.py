@@ -1,9 +1,10 @@
 """Talking to taskwarrior (https://taskwarrior.org) through its `task` command.
 
 Everything goes through `task`'s command line, as a subprocess; taskwarrior's database is
-never read or written directly. `task` reads its configuration from `~/.taskrc` and its data
-from the folder that configuration names, or from the files the `TASKRC` and `TASKDATA`
-environment variables name instead.
+never read or written directly. The JSON the command line reads and prints is the same in
+taskwarrior 2.6 and 3, while the database changed from text files to SQLite in 3.0. `task`
+reads its configuration from `~/.taskrc` and its data from the folder that configuration
+names, or from the files the `TASKRC` and `TASKDATA` environment variables name instead.
 
 Each command is run with three configuration overrides: `rc.confirmation=off`, so that no
 command stops to ask a question; `rc.verbose=nothing`, so that only the command's own output
