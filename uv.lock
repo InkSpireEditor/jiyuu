@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12, <4.0.0"
 
 [[package]]
@@ -252,6 +252,14 @@ wheels = [
 ]
 
 [[package]]
+name = "inkfile"
+version = "0.1.0"
+source = { git = "https://github.com/InkSpireEditor/inkfile?rev=v0.1.0#cb7f08c92624252cf604d93294378c5c8ba8a16b" }
+dependencies = [
+    { name = "pyyaml" },
+]
+
+[[package]]
 name = "isort"
 version = "9.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -298,6 +306,7 @@ dependencies = [
     { name = "defusedxml" },
     { name = "flet" },
     { name = "flet-desktop" },
+    { name = "inkfile" },
     { name = "pillow" },
     { name = "pyyaml" },
     { name = "typer" },
@@ -316,6 +325,7 @@ requires-dist = [
     { name = "defusedxml", specifier = ">=0.7.1,<0.8.0" },
     { name = "flet", specifier = ">=1.0.4,<2.0.0" },
     { name = "flet-desktop", specifier = ">=1.0.4,<2.0.0" },
+    { name = "inkfile", git = "https://github.com/InkSpireEditor/inkfile?rev=v0.1.0" },
     { name = "pillow" },
     { name = "pyyaml", specifier = ">=6.0.3,<7.0.0" },
     { name = "typer" },

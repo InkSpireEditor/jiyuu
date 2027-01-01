@@ -113,7 +113,7 @@ uv run ty check
 
 - `jiyuu/` — the core model, layout, navigation, editing and format modules. None of these
   import `flet`.
-- `jiyuu/formats/` — `.ink` grammar, `.mm` reading/writing, markdown export.
+- `jiyuu/formats/` — jiyuu's use of the `.ink` format, `.mm` reading/writing, markdown export.
 - `jiyuu/ui/` — the only place `flet` is imported.
 - `jiyuu/assets/` — the bundled font and the colour themes (`themes/*.yaml`). Every colour
   drawn comes from a theme file; none is written as a constant in UI code.
@@ -121,17 +121,17 @@ uv run ty check
 
 ## `.ink` format
 
-`jiyuu/formats/ink.py` implements the grammar used by inkspire-api
-(https://github.com/InkSpireEditor/inkspire-api, `inkspire_api/ink.py` and
-`docs/ink-format.md`), a separate public project of the author's, copied rather than shared
-as a dependency so each project can evolve its own section names. The module's own docstring
-describes the grammar fully and self-containedly and also credits inkspire-api by that link,
-per `ROADMAP.md` step 7. Keep the grammar compatible with inkspire-api's `docs/ink-format.md`
-unless a difference is deliberate, and if so, record the difference in both the module's
-docstring and `ROADMAP.md`'s Decisions table. A change made here does not reach inkspire-api
-automatically, and the reverse is also true — note inkspire-api is licensed
-PolyForm-Noncommercial-1.0.0; check jiyuu's own licence is compatible with code copied from it
-before step 0's `LICENSE` is chosen.
+The format is that of the inkfile library (https://github.com/InkSpireEditor/inkfile), a
+separate public project of the author's, pinned to a tag in `pyproject.toml`. Its
+`docs/ink_format.md` describes the grammar. `jiyuu/formats/ink.py` is the only module that
+takes the format from it, and adds what is jiyuu's own: the `nodes` section and the `kind`
+key. (`jiyuu/model.py` also imports `short_hash`.)
+
+- A change to the grammar, to how a header is read or checked in general, or to sections
+  keyed by hash belongs in inkfile, which must stay generic: nothing about maps goes there.
+  Releasing one takes a new tag there, then the new tag in `pyproject.toml` and `uv lock`.
+- Split a file's text into lines with `ink.split_lines`, never `str.splitlines`, which also
+  ends lines at characters the format does not.
 
 ## Fixtures and test data
 

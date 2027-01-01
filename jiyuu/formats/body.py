@@ -46,7 +46,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime
 
-from .ink import ERROR, WARNING, Problem
+from .ink import ERROR, WARNING, Problem, split_lines
 from ..model import PRIORITIES, Node, Task
 
 #: What one level of depth is indented by.
@@ -195,7 +195,7 @@ def read(text: str) -> tuple[Node | None, list[Problem]]:
     Problems are numbered by line within `text`, from 1. Returns `None` for the tree only
     when `text` has no non-blank line at all.
     """
-    lines = [(number, line) for number, line in enumerate(text.splitlines(), start=1) if line.strip()]
+    lines = [(number, line) for number, line in enumerate(split_lines(text), start=1) if line.strip()]
     if not lines:
         return None, [Problem(1, ERROR, "the body is empty: there is no root node")]
 

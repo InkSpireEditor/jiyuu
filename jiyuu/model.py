@@ -21,10 +21,11 @@ by walking the tree in code.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Iterator
+
+from inkfile import short_hash
 
 #: A node's position among its same-text siblings, as `[text, occurrence]` pairs from the
 #: level below the root down to the node. Each pair is a list, not a tuple, so a path loaded
@@ -109,6 +110,9 @@ class MindMap:
     #: in a text editor so that its stored metadata no longer finds it. Kept until a sync
     #: has deleted their taskwarrior tasks.
     orphan_tasks: list[TaskLink] = field(default_factory=list)
+    #: The text `meta` was read from, if any, so that its comments and layout are kept
+    #: when it is saved with the same values.
+    header: str | None = None
 
 
 def walk(root: Node) -> Iterator[Node]:
@@ -264,5 +268,5 @@ def node_id(path: NodePath) -> str:
     with a separator, is what lets a node's text contain any character at all — a `/`, a
     `"`, a `#` — without the path needing an escaping rule of its own.
     """
-    encoded = json.dumps(path, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return hashlib.blake2b(encoded).hexdigest()[:16]
+    encoded = json.dumps(path, ensure_ascii=False, separators=(",", ":"))
+    return short_hash(encoded)

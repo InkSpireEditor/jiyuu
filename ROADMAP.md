@@ -97,6 +97,9 @@ Status values: `todo`, `in progress`, `done`, `blocked: <reason>`.
 | A task's taskwarrior project is the map's file name, then the texts of the nodes above it but the root's, joined with dots (step 27) | Taskwarrior reads the dots as subprojects: `project:<file>` still lists the whole map, `task projects` prints its tree; the file name already names the map, so the root's text would repeat it |
 | A dot in a node's text is written `_` in the project, and only there (step 27) | Taskwarrior would read it as one more level; the node's text, the window and the `.ink` file keep the dot |
 | The project is written from the map at every sync and never copied back (step 27) | It is derived from the tree; a project changed in taskwarrior has no node text to go to |
+| The `.ink` grammar comes from the inkfile library, a Git dependency pinned to a tag, instead of the copy made in step 7 (step 28) | User's choice: one implementation for jiyuu and, later, inkspire-api, whose copies had begun to differ; a tag needs no PyPI account |
+| inkfile holds the grammar, the header checks and sections keyed by hash; `ink:nodes`, `kind` and the outline stay in jiyuu (step 28) | The library is a general format that names no program using it |
+| An `ink:meta` section that cannot be read is written back as it is, without `kind: mindmap` (step 28) | A typing mistake in a header written by hand made the next save erase it |
 
 ## The `.ink` map file
 
@@ -2648,12 +2651,45 @@ text; the uuid and `synced` are made up):
   file name at its next sync a minute later. Not a fault of this step: two versions syncing
   one map each write their own project. Accepted by the user ("Looks good for now").
 
+### Step 28: The `.ink` grammar from the inkfile library
+
+- [x] Status: `done`
+- Depends on: 7, 9.
+- Asked by the user: the copies of the grammar in jiyuu and inkspire-api had begun to
+  differ. The library is https://github.com/InkSpireEditor/inkfile, `v0.1.0`. inkspire-api
+  is not changed by this step.
+- Tasks:
+  - [x] `pyproject.toml`, `uv.lock`: inkfile from its Git tag.
+  - [x] `jiyuu/formats/ink.py` takes the format from inkfile and keeps `SECTION_NODES`,
+        `KIND_KEY`, `KIND` and a `check` that knows them. `model.node_id` uses `short_hash`;
+        no id changes.
+  - [x] `mapfile.py`: `ink:nodes` through `read_keyed` and `render_keyed`; `MindMap.header`
+        keeps the header's comments and layout while its values are the same; a header that
+        cannot be read is written back. `mapfile.py` and `body.py` split lines with
+        `split_lines`.
+  - [x] README, `CLAUDE.md`: what `.ink` is, and what jiyuu adds to it.
+- Changes in behaviour:
+  - A line ends at LF or CRLF only. U+2028, a form feed and the like stay inside a node's
+    text, where they used to start a new node, or a section.
+  - The warning about another `kind` is on the line of that key, not on line 1.
+  - An emoji in a task link's recorded text reads back as it was written, where it used to
+    differ from the node's own text, so that the task looked changed at every sync.
+  - A header date that does not exist (`2026-13-45`) is a problem reported, not an exception.
+- Tests:
+  - [x] `tests/test_ink.py`: only what jiyuu adds, and the fixtures' round trip; the
+        grammar's own tests are in inkfile.
+  - [x] `tests/test_mapfile.py`: one test for each of the changes above but the last, and for
+        an unchanged, an unreadable and an empty header. `tests/data/node_ids.json` is unchanged.
+- Done when: the three gates pass, `tests/test_install.py` included, since it installs jiyuu
+  with the Git dependency. **Met**: 532 tests (fewer than before, the grammar's having moved),
+  pylint 10.00, ty clean.
+
 ## Later (not scheduled)
 
 Search across nodes; notes, icons, colours, and links between arbitrary nodes (each needs
 its `.ink` and `.mm` representation decided before it is built); several maps open in tabs;
-an Android build; merging with inkspire-api (would move `jiyuu/formats/ink.py`'s grammar
-into a package shared by both tools).
+an Android build; merging with inkspire-api (the grammar is already in a library of its own,
+inkfile, since step 28).
 
 An in-app File → Open dialog, deferred from step 5: Flet's `FilePicker` needs Zenity on
 Linux. Either a README note that Zenity must be installed, or a file browser drawn with Flet
