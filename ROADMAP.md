@@ -105,6 +105,7 @@ Status values: `todo`, `in progress`, `done`, `blocked: <reason>`.
 | Unfolding keeps the entry, as `folded: "false"` (step 29) | User's choice; folding then changes no body line after the first time |
 | A task whose node is not found after a hand edit is kept, and the window asks (step 29) | A line deleted by hand cannot be told from one reworded with its marker erased |
 | A new task never gets a uuid that another link of the map has (step 29) | A new node has the id a renamed one had; both were given one uuid, and the new task never reached taskwarrior |
+| A text ending with a valid group of attributes, `Foo {a: b}`, is now read as having them (step 30) | The issue's choice; no text of the user's maps does |
 
 ## The `.ink` map file
 
@@ -2805,6 +2806,84 @@ text; the uuid and `synced` are made up):
   every line of it was reworded. The user checks the banner in the window. **Met**:
   576 tests, pylint 10.00, ty clean; on copies of both of the user's maps every entry
   stayed on its node. The user checked the banner, before the project was added to it.
+
+### Attributes and colours (steps 30 to 33)
+
+Asked by the user in https://github.com/InkSpireEditor/jiyuu/issues/1, which is the
+specification of these four steps: its sections are named below and not copied. What follows
+adds what the issue leaves open, and what step 29 changed since it was written. Each step can
+be delivered alone.
+
+### Step 30: Attributes in the model, the `.ink` body and Python
+
+- [x] Status: `done`
+- Depends on: 29.
+- The issue's "Model", "`.ink` body syntax", "Taskwarrior" and "Use from Python".
+- With markers, a line is the text, the attributes, the task's fields, then the marker:
+  `- [ ] Bar  {owner: Jane Doe}  due:2026-10-25 priority:H ^262f`. The marker is taken out first.
+- A node with attributes and nothing else to record gets no entry, and so no marker.
+- A name or value holding a word that looks like a marker is written as a JSON string with its
+  `^` as `\u005e`: `{note: "one \u005e7be4 two"}`. Measured with inkfile: bare, the file is
+  refused; in plain quotes it still is when the node's text has an odd number of `"`
+  (`5" disk`), since the quotes then pair up wrongly. This is done with or without markers in
+  the file.
+- Order of the escapes, writing: `quote_text`, then `due\:` on a task or the leading backslash on
+  any other node, then the brace. Reading undoes them in the reverse order. With the brace
+  first, the text `Foo {a: "q due\:x"}` would be written as a valid group and read as one.
+- Tasks:
+  - [x] `model.py`: `Node.attributes`. `body.py`: reading, writing, the escape.
+  - [x] `jiyuu/py.typed`; README: the syntax, the change of format, use from Python.
+  - [x] `editing.py`: `_capture` and `_restore` include attributes, so that undoing any command
+        keeps them.
+- Tests: the issue's "Body", "Ids" and "Tasks"; the round trip of step 29's random maps with
+  attributes added, whose names and values hold the same words.
+- Found while doing it: a word like `due:2026-10-25` in a task's text was not escaped after a
+  tab, a non-breaking space or U+2028, and read back as the due date. It is now.
+- Done when: the three gates pass, and both of the user's maps, read from copies outside the
+  repository, are written with the same bytes as before (neither has a text that reads as a
+  group). **Met**: 630 tests, pylint 10.00, ty clean; 18,000 random
+  trees read back the same in a run longer than the one in the tests.
+
+### Step 31: Attributes in the window
+
+- [ ] Status: `todo`
+- Depends on: 30.
+- The issue's "Editing" and "Window".
+- Shortcuts, both free today: Ctrl+E opens the attributes dialog, Ctrl+H hides or shows
+  attributes in the whole window.
+- Tasks:
+  - [ ] `Editor.set_attributes`.
+  - [ ] `layout.node_label` and the width of a box, with attributes shown and hidden.
+  - [ ] The dialog in `ui/dialogs.py`; the two shortcuts; README.
+- Tests: the issue's "Editing"; the label and the width agree, shown and hidden; the dialog
+  refuses an empty name, a repeated one and a line break; hiding changes neither the file nor
+  the undo stack.
+- Done when: the three gates pass, and the user has tried the dialog in the window.
+
+### Step 32: Node colours chosen by attributes
+
+- [ ] Status: `todo`
+- Depends on: 31.
+- The issue's "Colours". `colors` is declared to `ink.check` like `kind`, so a warning is on
+  the line of the `colors` key, and its message names the rule. The header's text is kept while
+  its values are the same, so the rules keep their comments and layout.
+- Tasks:
+  - [ ] A module without Flet: the rules from `MindMap.meta`, and a node's colour name.
+  - [ ] `theme.py`: `named`; the six pairs in every bundled theme, and the themes' README.
+  - [ ] `ui/canvas.py`: the precedence; README, `docs/example.ink`.
+- Tests: the issue's "Colours"; the contrast of every `named` pair.
+- Done when: the three gates pass, and the user has seen the colours in each bundled theme.
+
+### Step 33: Attributes in Freeplane `.mm` files
+
+- [ ] Status: `todo`
+- Depends on: 30.
+- The issue's "Freeplane `.mm` files".
+- Tasks:
+  - [ ] `mm.py`: reading and writing; the limitations in README.
+- Tests: the issue's "`.mm`"; a map with attributes exported and read again is the same.
+- Done when: the three gates pass, and Freeplane, if installed, shows the attributes of an
+  exported map.
 
 ## Later (not scheduled)
 

@@ -103,6 +103,10 @@ class Node:
     #: The taskwarrior task this node was last synced with, if any. Kept when `task` is set
     #: back to `None`, so that the next sync can delete the taskwarrior task.
     task_link: TaskLink | None = None
+    #: The node's named attributes, in order: any names, with any values, each on one line.
+    #: jiyuu gives none of them a meaning. They are part of the map's content, like the text,
+    #: and are no part of the node's id.
+    attributes: dict[str, str] = field(default_factory=dict)
     #: Metadata attached to this node that this module does not itself give a meaning to.
     extra: dict[str, str] = field(default_factory=dict)
 

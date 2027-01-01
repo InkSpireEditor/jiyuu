@@ -200,6 +200,24 @@ task's line, words at the end of the text that start with `due:` or `priority:` 
 with a backslash before the colon, `due\:soon`, so that they are not read as fields. The
 root cannot be a task.
 
+Any node can have named attributes, in braces after its text and before a task's due date and
+priority:
+
+```
+- Project  {owner: Jane Doe}
+  - Foo  {status: draft, cost: 12, labels: first second}
+  - [ ] Bar  {note: "one, two", "full name": Jane Doe}  due:2026-10-25 priority:H
+```
+
+Names and values are text, and jiyuu gives them no meaning. A name that is not made of letters
+without accents, digits, `_` and `-`, starting with a letter, goes in double quotes. So does a
+value that is empty, or holds a comma, a brace, a double quote or a backslash; inside the
+quotes, a double quote or a backslash has a backslash before it. Changing an attribute in a
+text editor does not change the node's id. Braces that do not hold such a list, as in
+`Foo {bar}`, are part of the text, and a text that does end like one is written with a
+backslash, `- Foo \{a: b}`. A file from an earlier version in which a text ends this way is now
+read as having attributes. The window does not show attributes yet.
+
 Each `nodes` line is keyed by an id computed from the node's text and the text of the nodes
 above it. Renaming or moving a node in a text editor changes its id, so the line of each node
 that has one ends with a marker, `^7be4`: the start of its id when the file was saved. In a
@@ -223,6 +241,32 @@ jiyuu adds three things to it: `kind: mindmap` in the `meta` section, which tell
 from other `.ink` files; the indented list in the `body` section; and the `nodes` section.
 Other keys and sections are kept as they are. The `meta` section also keeps its comments and
 layout, unless jiyuu has to add a missing `kind` or `markers` to it.
+
+## Use from Python
+
+Another program can read, build and write maps with these, which do not need the window's
+library (Flet) to be imported:
+
+- `jiyuu.model`: `MindMap`, `Node`, `walk`, `path_of`;
+- `jiyuu.formats`: `read_map`, `write_text_atomically`, and `mapfile.dump`.
+
+```python
+from pathlib import Path
+
+from jiyuu.formats import mapfile, read_map, write_text_atomically
+from jiyuu.model import MindMap, Node, walk
+
+root = Node("Project", children=[Node("Foo", attributes={"status": "draft"})])
+write_text_atomically(Path("map.ink"), mapfile.dump(MindMap(root=root)))
+
+mindmap, problems = read_map(Path("map.ink"))
+if mindmap is None:
+    raise ValueError(problems)
+nodes = list(walk(mindmap.root))
+print([node.text for node in nodes], nodes[0].attributes["status"])
+```
+
+jiyuu ships type annotations (`py.typed`).
 
 ## Limitations
 
