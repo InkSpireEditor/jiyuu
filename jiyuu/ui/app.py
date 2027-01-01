@@ -479,17 +479,17 @@ class MapWindow:
         """Asks what to do with the tasks whose node was not found when the map was read, if
         there are any: nothing tells a line deleted in a text editor from one reworded there.
         Without an answer they stay as they are, and are asked about when the map is next
-        opened or read again."""
+        opened or read again. Each is named with its taskwarrior project, on a line of its own."""
         links = self.mindmap.unmatched_tasks
         if not links:
             self.saving.withdraw()
             return
-        names = ", ".join(link.text or "(no text)" for link in links[:UNMATCHED_SHOWN])
+        names = [link.label for link in links[:UNMATCHED_SHOWN]]
         if len(links) > UNMATCHED_SHOWN:
-            names += f" and {len(links) - UNMATCHED_SHOWN} more"
+            names.append(f"and {len(links) - UNMATCHED_SHOWN} more")
         count = "1 task is" if len(links) == 1 else f"{len(links)} tasks are"
         self.saving.ask(
-            f"{count} no longer in the map: {names}.",
+            "\n".join([f"{count} no longer in the map:", *names]),
             [
                 ("Delete in taskwarrior", lambda: self._settle_unmatched(delete=True)),
                 ("Keep in taskwarrior", lambda: self._settle_unmatched(delete=False)),
@@ -509,6 +509,8 @@ class MapWindow:
         tasks it found urgent as such. The changes are not added to the undo history; the
         selection moves to the root if the node selected was deleted."""
         changed = tasksync.apply(self.mindmap, result)
+        if result.projects and self.saving.question is not None:
+            self._ask_unmatched()  # again, now that it can say where the tasks were
         urgent = {node for node, urgency in result.urgency.items() if urgency >= self.tasks.threshold}
         urgent_changed = urgent != self.drawing.urgent
         self.drawing.urgent = urgent

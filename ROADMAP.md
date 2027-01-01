@@ -2696,7 +2696,7 @@ text; the uuid and `synced` are made up):
 
 ### Step 29: Markers, so that hand edits keep `ink:nodes`
 
-- [ ] Status: `in progress`
+- [x] Status: `done`
 - Depends on: 21, 28.
 - Asked by the user: renaming a node in a text editor changes its id and those of the nodes
   below it, so their `ink:nodes` entries are lost. For a task, the next sync then deletes the
@@ -2758,7 +2758,8 @@ text; the uuid and `synced` are made up):
   - Consequence: deleting a task's line in a text editor no longer deletes its taskwarrior
     task until the user says so.
   - The window shows a banner when a map it opens or reads again has any: "3 tasks are no
-    longer in the map: Foo, Bar, Baz." (five names at most, then "and 2 more"), with
+    longer in the map:", then one per line with its taskwarrior project, `example.Goals: Foo`
+    (five at most, then "and 2 more"), with
     "Delete in taskwarrior" (moved to `orphan_tasks`), "Keep in taskwarrior" (the link is
     dropped; the task stays there, no longer synced) and "Not now" (asked again when the map
     is next opened or read). The choice is for all of them, and can be undone until the next
@@ -2781,6 +2782,9 @@ text; the uuid and `synced` are made up):
         that had been renamed, in the window or by hand, and only one of them reached
         taskwarrior. A uuid another link has is now passed over.
 - As built:
+  - The user asked for the project in the banner after seeing it. The node is gone by then, so
+    `TaskLink.project`, and `project` in a task's entry, hold the one it had at the last sync.
+    A link made before this gets it at its next sync, and an unmatched one from taskwarrior.
   - In a header that is not valid YAML, the line `markers: true` is still looked for. Its
     markers would otherwise become part of the texts, and the tasks be created again.
   - A `side` is applied only to a child of the root, now that an entry can follow its node
@@ -2798,9 +2802,9 @@ text; the uuid and `synced` are made up):
         second time writing nothing.
 - Done when: the three gates pass, `tests/test_install.py` included, and a copy of one of the
   user's own maps, outside the repository, reads back with every entry on its node after
-  every line of it was reworded. The user checks the banner in the window. **Met except
-  the last**: 572 tests, pylint 10.00, ty clean; on copies of both of the user's maps every entry
-  stayed on its node. The user has not checked the banner yet, so the step stays `in progress`.
+  every line of it was reworded. The user checks the banner in the window. **Met**:
+  576 tests, pylint 10.00, ty clean; on copies of both of the user's maps every entry
+  stayed on its node. The user checked the banner, before the project was added to it.
 
 ## Later (not scheduled)
 

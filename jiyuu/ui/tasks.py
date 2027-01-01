@@ -34,10 +34,12 @@ SYNC_INTERVAL = 60.0
 
 
 def has_tasks(mindmap: MindMap) -> bool:
-    """Whether `mindmap` has anything to sync: a task node, a task link, or an orphaned
-    task link."""
-    return bool(mindmap.orphan_tasks) or any(
-        node.task is not None or node.task_link is not None for node in walk(mindmap.root)
+    """Whether `mindmap` has anything to sync: a task node, a task link, an orphaned task
+    link, or an unmatched one whose project is not known."""
+    return (
+        bool(mindmap.orphan_tasks)
+        or any(not link.project for link in mindmap.unmatched_tasks)
+        or any(node.task is not None or node.task_link is not None for node in walk(mindmap.root))
     )
 
 

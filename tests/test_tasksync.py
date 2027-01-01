@@ -3,6 +3,7 @@ either side, and what a sync then does in taskwarrior and in the map."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -78,7 +79,7 @@ def test_a_first_sync_creates_every_task_and_links_its_node() -> None:
     assert _task(mindmap, tw, "Qux")["project"] == "example.Goals.Baz"
     assert _task(mindmap, tw, "Bar")["status"] == "completed"
     link = _find(mindmap, "Foo").task_link
-    assert link == TaskLink(foo["uuid"], foo["modified"], "Foo", Task(due="2026-10-25", priority="H"))
+    assert link == TaskLink(foo["uuid"], foo["modified"], "Foo", Task(due="2026-10-25", priority="H"), "example.Goals")
     assert tw.calls == ["export", "import", "export"]
 
 
@@ -426,3 +427,32 @@ def test_an_identical_line_typed_above_a_task_is_a_new_task() -> None:
     assert _sync(mindmap, tw, LATE).created == 1
     first, second = _find(mindmap, "Baz").children
     assert cast(TaskLink, second.task_link).uuid == uuid != cast(TaskLink, first.task_link).uuid
+
+
+def test_a_link_records_the_project_the_task_was_last_given() -> None:
+    """Also where it was made before projects were recorded. It is kept with the link once
+    the node is gone, and read back with it."""
+    mindmap, tw = _synced()
+    foo = _find(mindmap, "Foo")
+    foo.task_link = replace(cast(TaskLink, foo.task_link), project="")
+    assert _sync(mindmap, tw).changed and foo.task_link.project == "example.Goals"
+    assert not _sync(mindmap, tw).changed
+    _find(mindmap, "Goals").text = "Plans"
+    _sync(mindmap, tw, LATE)
+    assert foo.task_link.label == "example.Plans: Foo"
+    line = next(line for line in mapfile.dump(mindmap).splitlines(keepends=True) if "] Foo" in line)
+    assert [link.label for link in _reread(mindmap, (line, "")).unmatched_tasks] == ["example.Plans: Foo"]
+
+
+def test_an_unmatched_link_with_no_project_gets_it_from_taskwarrior() -> None:
+    """As in a file whose line was removed before projects were recorded. The task itself is
+    not touched, and one taskwarrior does not have stays without a project."""
+    mindmap, tw = _synced()
+    link = cast(TaskLink, _find(mindmap, "Qux").task_link)
+    _find(mindmap, "Baz").children.clear()
+    mindmap.unmatched_tasks += [replace(link, project=""), TaskLink("0" * 36, link.synced, "Gone", Task())]
+    before = dict(tw.tasks[link.uuid])
+    assert _sync(mindmap, tw, LATE).changed
+    assert [waiting.label for waiting in mindmap.unmatched_tasks] == ["example.Goals.Baz: Qux", "Gone"]
+    assert tw.tasks[link.uuid] == before
+    assert not _sync(mindmap, tw, LATE).changed

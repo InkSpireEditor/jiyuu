@@ -23,11 +23,11 @@ node that has anything to record, keyed by the node's id (`model.node_id` of its
   node that was never folded has no `folded` key.
 
 A node that is a task and has been synced with taskwarrior (https://taskwarrior.org) has
-seven more keys, which record that sync (`model.TaskLink`):
+eight more keys, which record that sync (`model.TaskLink`):
 
     "a1f35c2e9b7d4f60": {kind: "task", uuid: "0b6c4e2a-5d1f-4c3e-9a7b-2f8e6d4c1a90",
       synced: "20261019T211745Z", text: "Foo", status: "pending", due: "2026-10-25",
-      priority: "H"}
+      priority: "H", project: "example.Goals"}
 
 - `kind`: `"task"`.
 - `uuid`: the taskwarrior task's uuid.
@@ -35,6 +35,8 @@ seven more keys, which record that sync (`model.TaskLink`):
 - `text`, `status` (`"pending"` or `"done"`), `due`, `priority`: the node's text and task as
   they were at the last sync. `due` and `priority` are left out when they were not set. The
   node's current task is in the body (see `body`); these are only compared with it.
+- `project`: the taskwarrior project the task had then, which tells where the node was once
+  it is gone. Left out when it is not known.
 
 Any other key in an entry is kept on the node (`Node.extra`) and written back with it.
 
@@ -75,7 +77,7 @@ from .ink import KIND, KIND_KEY, MARKERS_KEY, WARNING, Problem
 #: The `kind` of a task entry in `ink:nodes`.
 TASK_KIND = "task"
 #: The keys of a task entry, in the order they are written.
-TASK_KEYS = ("kind", "uuid", "synced", "text", "status", "due", "priority")
+TASK_KEYS = ("kind", "uuid", "synced", "text", "status", "due", "priority", "project")
 #: The key, `"true"`, of a task entry whose node was not found and that waits for the user.
 UNMATCHED_KEY = "unmatched"
 
@@ -141,7 +143,13 @@ def read_task_link(fields: dict[str, str]) -> TaskLink | None:
         due=fields.get("due") or None,
         priority=fields.get("priority") or None,
     )
-    return TaskLink(uuid=fields["uuid"], synced=fields["synced"], text=fields.get("text", ""), task=task)
+    return TaskLink(
+        uuid=fields["uuid"],
+        synced=fields["synced"],
+        text=fields.get("text", ""),
+        task=task,
+        project=fields.get("project", ""),
+    )
 
 
 def task_link_fields(link: TaskLink) -> dict[str, str]:
@@ -157,6 +165,8 @@ def task_link_fields(link: TaskLink) -> dict[str, str]:
         fields["due"] = link.task.due
     if link.task.priority:
         fields["priority"] = link.task.priority
+    if link.project:
+        fields["project"] = link.project
     return fields
 
 
@@ -206,7 +216,7 @@ def apply_nodes_section(
             orphans.append(link)
         else:
             unmatched.append(link)
-            problems.append(Problem(1, WARNING, f"the task entry for {link.text!r} matches no task in the body"))
+            problems.append(Problem(1, WARNING, f"the task entry for {link.label!r} matches no task in the body"))
     return orphans, unmatched, problems
 
 

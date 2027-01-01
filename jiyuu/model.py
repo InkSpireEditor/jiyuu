@@ -60,13 +60,23 @@ class TaskLink:
     `uuid` is the taskwarrior task's uuid. `synced` is the time of the last sync, as
     taskwarrior's `modified` timestamp of the task at that moment (`"20261019T211745Z"`).
     `text` and `task` are the node's text and task as they were at that sync: comparing
-    them with the node's current ones tells whether the node changed since.
+    them with the node's current ones tells whether the node changed since. `project` is the
+    taskwarrior project the task was given then, `"example.Goals"`, which says where in the
+    map the node was; it is empty if the link was written before projects were recorded.
     """
 
     uuid: str
     synced: str
     text: str
     task: Task
+    project: str = ""
+
+    @property
+    def label(self) -> str:
+        """The task as it is named to the user once its node is gone: its project, if it is
+        known, and its text."""
+        text = self.text or "(no text)"
+        return f"{self.project}: {text}" if self.project else text
 
 
 @dataclass(eq=False)

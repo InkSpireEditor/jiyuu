@@ -1538,7 +1538,7 @@ def test_the_task_dialog_reads_a_date_taskwarrior_understands(tmp_path: Path) ->
 def _unmatched_window(tmp_path: Path, count: int = 1) -> tuple[MapWindow, _Page, Path]:
     """A window just shown over a file with `count` tasks whose lines were removed by hand."""
     path = tmp_path / "map.ink"
-    links = [TaskLink(f"{n}" * 8, "20270101T103003Z", f"Foo {n}", Task()) for n in range(count)]
+    links = [TaskLink(f"{n}" * 8, "20270101T103003Z", f"Foo {n}", Task(), "map.Goals") for n in range(count)]
     goals = Node(text="Goals", side="right")
     text = mapfile.dump(MindMap(root=Node(text="Project", children=[goals]), unmatched_tasks=links))
     path.write_text(text, encoding="utf-8")
@@ -1567,7 +1567,11 @@ def test_tasks_no_longer_in_the_map_are_asked_about_once(tmp_path: Path) -> None
     """Five of them are named; a later change of the window's size does not ask again."""
     window, page, _ = _unmatched_window(tmp_path, 7)
     (banner,) = page.dialogs
-    assert _message(banner) == "7 tasks are no longer in the map: Foo 0, Foo 1, Foo 2, Foo 3, Foo 4 and 2 more."
+    assert _message(banner) == (
+        "7 tasks are no longer in the map:\n"
+        + "".join(f"map.Goals: Foo {n}\n" for n in range(5))
+        + "and 2 more"
+    )
     _click_button(banner, "Not now")
     _resize(window)
     assert not page.dialogs and len(window.mindmap.unmatched_tasks) == 7 and window.editor.version == 0
@@ -1578,7 +1582,7 @@ def test_the_answer_about_a_task_is_saved_and_can_be_undone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str, orphans: int
 ) -> None:
     window, page, path = _unmatched_window(tmp_path)
-    assert _message(page.dialogs[0]) == "1 task is no longer in the map: Foo 0."
+    assert _message(page.dialogs[0]) == "1 task is no longer in the map:\nmap.Goals: Foo 0"
     _click_button(page.dialogs[0], label)
     assert not page.dialogs
     _run_saves(page, monkeypatch)
@@ -1633,3 +1637,19 @@ def test_a_file_with_text_after_a_marker_says_which_line_when_reloaded(tmp_path:
     path.write_text(text.replace("Goals", "Main goals"), encoding="utf-8")
     _click_button(banner, "Reload")
     assert (window.mindmap.root.children[0].text, window.mindmap.root.children[0].side) == ("Main goals", "right")
+
+
+@pytest.mark.parametrize("dismissed", [False, True])
+def test_the_question_is_shown_again_once_the_project_is_known(tmp_path: Path, dismissed: bool) -> None:
+    """A sync reads it from taskwarrior. A question already answered does not come back."""
+    window, page, _ = _unmatched_window(tmp_path)
+    links = window.mindmap.unmatched_tasks
+    links[0] = TaskLink(links[0].uuid, links[0].synced, "Foo 0", Task())
+    window._ask_unmatched()  # pylint: disable=protected-access
+    assert _message(page.dialogs[0]) == "1 task is no longer in the map:\nFoo 0"
+    if dismissed:
+        _click_button(page.dialogs[0], "Not now")
+    window.apply_sync(tasksync.SyncResult(projects={links[0].uuid: "map.Goals"}))
+    messages = [_message(dialog) for dialog in page.dialogs]
+    assert messages == ([] if dismissed else ["1 task is no longer in the map:\nmap.Goals: Foo 0"])
+    assert links[0].project == "map.Goals"
