@@ -3,6 +3,7 @@ either side, and what a sync then does in taskwarrior and in the map."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -10,6 +11,7 @@ from typing import cast
 import pytest
 
 from jiyuu import tasksync
+from jiyuu.editing import Editor
 from jiyuu.formats import mapfile
 from jiyuu.model import MindMap, Node, Task, TaskLink
 from jiyuu.taskwarrior import Taskwarrior, TaskwarriorError
@@ -77,7 +79,7 @@ def test_a_first_sync_creates_every_task_and_links_its_node() -> None:
     assert _task(mindmap, tw, "Qux")["project"] == "example.Goals.Baz"
     assert _task(mindmap, tw, "Bar")["status"] == "completed"
     link = _find(mindmap, "Foo").task_link
-    assert link == TaskLink(foo["uuid"], foo["modified"], "Foo", Task(due="2026-10-25", priority="H"))
+    assert link == TaskLink(foo["uuid"], foo["modified"], "Foo", Task(due="2026-10-25", priority="H"), "example.Goals")
     assert tw.calls == ["export", "import", "export"]
 
 
@@ -356,3 +358,101 @@ def test_the_summary_names_each_count() -> None:
         "tasks: 1 created, 2 updated from the map, 3 updated from taskwarrior, "
         "4 deleted in taskwarrior, 1 nodes deleted from the map"
     )
+
+
+def _reread(mindmap: MindMap, *changes: tuple[str, str]) -> MindMap:
+    """`mindmap` saved, its file changed by replacing each text by another as in a text
+    editor, and read again."""
+    text = mapfile.dump(mindmap)
+    for old, new in changes:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    reread, _ = mapfile.read(text)
+    assert reread is not None
+    return reread
+
+
+def test_a_task_reworded_by_hand_keeps_its_taskwarrior_task() -> None:
+    """Its marker leads to its entry, although the node above it was renamed too."""
+    mindmap, tw = _synced()
+    uuid = cast(TaskLink, _find(mindmap, "Foo").task_link).uuid
+    mindmap = _reread(mindmap, ("- [ ] Foo ", "- [ ] Write a report "), ("- Goals", "- Plans"))
+    result = _sync(mindmap, tw, LATE)
+    assert (result.created, result.sent, result.deleted, len(tw.tasks)) == (0, 1, 0, 3)
+    assert (tw.tasks[uuid]["description"], tw.tasks[uuid]["project"]) == ("Write a report", "example.Plans")
+
+
+def test_a_task_whose_line_was_removed_by_hand_is_left_alone() -> None:
+    """Over a sync, a save and another sync, until it is said to be deleted."""
+    mindmap, tw = _synced()
+    link = cast(TaskLink, _find(mindmap, "Qux").task_link)
+    line = next(line for line in mapfile.dump(mindmap).splitlines(keepends=True) if "] Qux" in line)
+    mindmap = _reread(mindmap, (line, ""))
+    for _ in range(2):
+        assert mindmap.unmatched_tasks == [link]
+        assert _sync(mindmap, tw, LATE).deleted == 0 and tw.tasks[link.uuid]["status"] == "pending"
+        mindmap = _reread(mindmap)
+
+    editor = Editor(mindmap.root, mindmap.orphan_tasks, mindmap.unmatched_tasks)
+    editor.settle_unmatched(mindmap.root, delete=True)
+    assert _sync(mindmap, tw, LATE).deleted == 1 and tw.tasks[link.uuid]["status"] == "deleted"
+    assert not mindmap.unmatched_tasks and not mindmap.orphan_tasks
+
+
+def test_a_new_task_never_gets_the_uuid_of_another() -> None:
+    """A new node where a synced one was before it was renamed has the same id, which the
+    synced one's uuid was made from. So has one at the place of an unmatched task."""
+    mindmap, tw = _synced()
+    goals, foo = _find(mindmap, "Goals"), _find(mindmap, "Foo")
+    foo.text = "Renamed"
+    new = Node(text="Foo", task=Task())
+    goals.children.insert(0, new)
+    assert _sync(mindmap, tw, LATE).created == 1
+    assert cast(TaskLink, new.task_link).uuid != cast(TaskLink, foo.task_link).uuid
+    assert sorted(task["description"] for task in tw.tasks.values()) == ["Bar", "Foo", "Qux", "Renamed"]
+
+    link = cast(TaskLink, _find(mindmap, "Bar").task_link)
+    _find(mindmap, "Bar").task_link = None
+    mindmap.unmatched_tasks.append(link)
+    assert _sync(mindmap, tw, LATE).created == 1
+    assert cast(TaskLink, _find(mindmap, "Bar").task_link).uuid != link.uuid
+
+
+def test_an_identical_line_typed_above_a_task_is_a_new_task() -> None:
+    """The marker keeps the synced one's link on its own line."""
+    mindmap, tw = _synced()
+    uuid = cast(TaskLink, _find(mindmap, "Qux").task_link).uuid
+    line = next(line for line in mapfile.dump(mindmap).splitlines(keepends=True) if "] Qux" in line)
+    mindmap = _reread(mindmap, (line, "      - [ ] Qux\n" + line))
+    assert _sync(mindmap, tw, LATE).created == 1
+    first, second = _find(mindmap, "Baz").children
+    assert cast(TaskLink, second.task_link).uuid == uuid != cast(TaskLink, first.task_link).uuid
+
+
+def test_a_link_records_the_project_the_task_was_last_given() -> None:
+    """Also where it was made before projects were recorded. It is kept with the link once
+    the node is gone, and read back with it."""
+    mindmap, tw = _synced()
+    foo = _find(mindmap, "Foo")
+    foo.task_link = replace(cast(TaskLink, foo.task_link), project="")
+    assert _sync(mindmap, tw).changed and foo.task_link.project == "example.Goals"
+    assert not _sync(mindmap, tw).changed
+    _find(mindmap, "Goals").text = "Plans"
+    _sync(mindmap, tw, LATE)
+    assert foo.task_link.label == "example.Plans: Foo"
+    line = next(line for line in mapfile.dump(mindmap).splitlines(keepends=True) if "] Foo" in line)
+    assert [link.label for link in _reread(mindmap, (line, "")).unmatched_tasks] == ["example.Plans: Foo"]
+
+
+def test_an_unmatched_link_with_no_project_gets_it_from_taskwarrior() -> None:
+    """As in a file whose line was removed before projects were recorded. The task itself is
+    not touched, and one taskwarrior does not have stays without a project."""
+    mindmap, tw = _synced()
+    link = cast(TaskLink, _find(mindmap, "Qux").task_link)
+    _find(mindmap, "Baz").children.clear()
+    mindmap.unmatched_tasks += [replace(link, project=""), TaskLink("0" * 36, link.synced, "Gone", Task())]
+    before = dict(tw.tasks[link.uuid])
+    assert _sync(mindmap, tw, LATE).changed
+    assert [waiting.label for waiting in mindmap.unmatched_tasks] == ["example.Goals.Baz: Qux", "Gone"]
+    assert tw.tasks[link.uuid] == before
+    assert not _sync(mindmap, tw, LATE).changed

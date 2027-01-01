@@ -6,7 +6,7 @@ import pytest
 from jiyuu.editing import UNDO_LIMIT, Editor
 from jiyuu.model import Node, Task, TaskLink
 
-Shape = tuple[str, bool, str | None, list["Shape"]]
+Shape = tuple[str, bool | None, str | None, list["Shape"]]
 
 
 def _tree() -> Node:
@@ -429,3 +429,36 @@ def test_toggle_done_ticks_and_unticks_a_task_and_leaves_a_plain_node() -> None:
     assert foo.task == Task(done=True, due="2026-10-25")
     editor.toggle_done(bar)
     assert bar.task is None and len(editor.undo_stack) == 1
+
+
+def test_folding_is_recorded_only_on_a_node_that_was_folded() -> None:
+    """Unfolding one records `False`; undoing goes back to `None`. Adding a child unfolds a
+    folded node, and leaves any other as it is."""
+    goals = Node(text="Goals", children=[Node(text="Foo")])
+    editor = Editor(Node(text="Project", children=[goals]))
+    editor.add_child(goals)
+    assert goals.folded is None
+    editor.toggle_fold(goals)
+    assert goals.folded is True
+    editor.add_child(goals)
+    assert goals.folded is False
+    editor.undo()
+    editor.toggle_fold(goals)
+    assert goals.folded is False
+    editor.undo()
+    editor.undo()
+    assert goals.folded is None
+
+
+@pytest.mark.parametrize("delete", [True, False])
+def test_settling_unmatched_tasks_can_be_undone(delete: bool) -> None:
+    """They are deleted with the next sync, or forgotten; undoing makes them wait again."""
+    root, orphans, unmatched = Node(text="Project"), [_link("0", "Old")], [_link("1", "Foo"), _link("2", "Bar")]
+    editor = Editor(root, orphans, unmatched)
+    assert editor.settle_unmatched(root, delete) is root
+    assert [link.uuid for link in orphans] == (["0", "1", "2"] if delete else ["0"]) and not unmatched
+    version = editor.version
+    editor.settle_unmatched(root, delete)
+    assert editor.version == version
+    editor.undo()
+    assert [link.uuid for link in orphans] == ["0"] and [link.uuid for link in unmatched] == ["1", "2"]

@@ -14,7 +14,7 @@ promoted to the first level goes on the side of the node it came out of.
 
 Undo restores the tree onto the very `Node` objects it was made of, rather than swapping in
 a copy of it: before each command, every node's text, folding, side, task, task link and
-list of children is recorded, along with the map's list of orphaned task links, and undoing
+list of children is recorded, along with the map's two lists of task links, and undoing
 writes those values back. A node that a command removed is still
 referenced by that record, so undoing brings the same object back. A caller that keeps
 something per `Node` object, such as the shapes a window draws each node with, can
@@ -23,6 +23,8 @@ therefore keep it across an undo.
 Deleting a branch that holds tasks synced with taskwarrior moves their task links to the
 map's orphaned task links (`MindMap.orphan_tasks`): the nodes are no longer in the tree, so
 the links would otherwise be lost at the next save, and a sync could not delete the tasks.
+The links of tasks whose node was not found when the file was read
+(`MindMap.unmatched_tasks`) stay apart until `settle_unmatched` says what becomes of them.
 """
 
 from __future__ import annotations
@@ -36,15 +38,16 @@ UNDO_LIMIT = 100
 
 #: One node's recorded values: the node, its text, folded, side, task, task link, and a copy
 #: of its children.
-_NodeState = tuple[Node, str, bool, str | None, Task | None, TaskLink | None, list[Node]]
+_NodeState = tuple[Node, str, bool | None, str | None, Task | None, TaskLink | None, list[Node]]
 
 
 @dataclass
 class _State:
-    """Every node's recorded values, and a copy of the orphaned task links."""
+    """Every node's recorded values, and copies of the task links that have no node."""
 
     nodes: list[_NodeState]
     orphan_tasks: list[TaskLink]
+    unmatched_tasks: list[TaskLink]
 
 
 @dataclass
@@ -58,13 +61,28 @@ class UndoEntry:
     after: Node
 
 
+def _unfold(node: Node) -> None:
+    """Unfolds `node` if it is folded. One that never was is left as it is, so that nothing
+    is stored for it."""
+    if node.folded:
+        node.folded = False
+
+
 class Editor:
     """The commands that change one tree, and their undo and redo stacks."""
 
-    def __init__(self, root: Node, orphan_tasks: list[TaskLink] | None = None) -> None:
+    def __init__(
+        self,
+        root: Node,
+        orphan_tasks: list[TaskLink] | None = None,
+        unmatched_tasks: list[TaskLink] | None = None,
+    ) -> None:
         self.root = root
         #: The map's orphaned task links (`MindMap.orphan_tasks`), changed in place.
         self.orphan_tasks = orphan_tasks if orphan_tasks is not None else []
+        #: The links of the map's tasks with no node (`MindMap.unmatched_tasks`), changed
+        #: in place.
+        self.unmatched_tasks = unmatched_tasks if unmatched_tasks is not None else []
         #: Changes that can be undone, the latest last.
         self.undo_stack: list[UndoEntry] = []
         #: Changes undone that can be made again, the latest undone last. Emptied by any
@@ -84,7 +102,7 @@ class Editor:
         state = self._capture()
         child = Node(text="")
         node.children.append(child)
-        node.folded = False
+        _unfold(node)
         return self._record(state, node, child)
 
     def add_sibling(self, node: Node) -> Node:
@@ -203,7 +221,7 @@ class Editor:
             old_parent.children.remove(node)
         parent.children = siblings[:insert_at] + [node] + siblings[insert_at:]
         node.side = resolved_side
-        parent.folded = False
+        _unfold(parent)
         return self._record(state, node, node)
 
     def toggle_fold(self, node: Node) -> Node:
@@ -246,6 +264,18 @@ class Editor:
         if node.task is None:
             return node
         return self.set_task(node, replace(node.task, done=not node.task.done))
+
+    def settle_unmatched(self, node: Node, delete: bool) -> Node:
+        """Ends the wait on the tasks with no node in the map: with `delete`, a sync deletes
+        them in taskwarrior; without, they stay there and the map forgets them. Returns
+        `node`, the one selected. Does nothing if there are none."""
+        if not self.unmatched_tasks:
+            return node
+        state = self._capture()
+        if delete:
+            self.orphan_tasks.extend(self.unmatched_tasks)
+        self.unmatched_tasks.clear()
+        return self._record(state, node, node)
 
     def undo(self) -> Node | None:
         """Puts the tree back as it was before the latest change still in effect; returns
@@ -295,20 +325,21 @@ class Editor:
         return parent.children
 
     def _capture(self) -> _State:
-        """Every node's current values, the root's included, and the orphaned task links."""
+        """Every node's current values, the root's included, and the task links with no node."""
         nodes = [
             (node, node.text, node.folded, node.side, node.task, node.task_link, list(node.children))
             for node in (self.root, *walk(self.root))
         ]
-        return _State(nodes, list(self.orphan_tasks))
+        return _State(nodes, list(self.orphan_tasks), list(self.unmatched_tasks))
 
     def _restore(self, state: _State) -> None:
-        """Writes the values in `state` back onto their nodes and the orphaned task links."""
+        """Writes the values in `state` back onto their nodes and the task links with no node."""
         for node, text, folded, side, task, task_link, children in state.nodes:
             node.text, node.folded, node.side = text, folded, side
             node.task, node.task_link = task, task_link
             node.children = list(children)
         self.orphan_tasks[:] = state.orphan_tasks
+        self.unmatched_tasks[:] = state.unmatched_tasks
         self.version += 1
 
     def _record(self, state: _State, before: Node, after: Node) -> Node:

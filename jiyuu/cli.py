@@ -35,9 +35,10 @@ HELP = """A mind map viewer and editor, for FreeMind/Freeplane `.mm` files and j
 `jiyuu <file>` opens a map: it is short for `jiyuu open <file>`."""
 
 #: Debugging commands for jiyuu's own `.ink` format, grouped under `jiyuu ink`: `check`,
-#: moved here from the top level since it reads a map the same way `open` does, and `hash`,
-#: which has no other home.
-INK_HELP = """Checking a `.ink` file, and finding the id a node in one is stored under in `ink:nodes`.
+#: moved here from the top level since it reads a map the same way `open` does, `hash` and
+#: `maintenance`, which have no other home.
+INK_HELP = """Checking a `.ink` file, finding the id a node in one is stored under in `ink:nodes`, and
+writing those ids again after the file was edited by hand.
 
 These commands take a `.ink` file only, never a `.mm` one: `jiyuu open` and `jiyuu export`
 are where a `.mm` file's own problems are reported."""
@@ -62,7 +63,7 @@ def version() -> None:
 
 
 def _require_ink_suffix(path: Path) -> None:
-    """Exits with status 2 if `path`'s suffix is not `ink.SUFFIX`: both `jiyuu ink`
+    """Exits with status 2 if `path`'s suffix is not `ink.SUFFIX`: the `jiyuu ink`
     commands work on jiyuu's own `.ink` files only."""
     if path.suffix != ink.SUFFIX:
         print(f"{path}: jiyuu ink takes a {ink.SUFFIX} file", file=sys.stderr)
@@ -124,6 +125,33 @@ def ink_hash(path: Path, node: str) -> None:
     print(key)
     for name, value in mapfile.build_nodes_section(mindmap.root).get(key, {}).items():
         print(f"{name}: {value}")
+
+
+@ink_app.command("maintenance")
+def ink_maintenance(path: Path) -> None:
+    """Write the map in `path` again, as the window would save it.
+
+    After an edit in a text editor, the ids in `ink:nodes` and the markers at the end of the
+    lines (`^7be4`) are those of the texts before it; they are computed again. A file written
+    before markers were added gets them. The file is written only if that changes it.
+
+    Exits with status 1, and writes nothing, if `path` could not be read into a map or if any
+    problem is an error.
+    """
+    _require_ink_suffix(path)
+    doc, problems = document.open_document(path.absolute())
+    for problem in problems:
+        print(describe(path, problem), file=sys.stderr)
+    if doc is None or any(problem.level == ink.ERROR for problem in problems):
+        raise typer.Exit(code=1)
+    if document.is_saved(doc):
+        print(f"{path}: nothing to change")
+        return
+    document.save(doc)
+    if doc.conflicted:
+        print(f"{path}: changed in the meantime, not written; run maintenance again", file=sys.stderr)
+        raise typer.Exit(code=1)
+    print(f"{path}: written")
 
 
 @app.command()
@@ -212,7 +240,9 @@ def task_sync(path: Path) -> None:
 
     Tasks made in the map are created in taskwarrior; changes made on either side since the
     last sync are copied to the other, the later one winning when a task changed on both
-    (see `jiyuu.tasksync`). The map's time is the time its file was last written. The file
+    (see `jiyuu.tasksync`). A task whose node was removed in a text editor is left alone in
+    taskwarrior: the window asks what to do with it when the map is opened there. The map's
+    time is the time its file was last written. The file
     is written only if the sync changed the map, and not if something else changed it in the
     meantime. Prints what was done.
 
@@ -239,6 +269,10 @@ def task_sync(path: Path) -> None:
         print(error, file=sys.stderr)
         raise typer.Exit(code=1) from error
     print(result.summary())
+    waiting = len(doc.mindmap.unmatched_tasks)
+    if waiting:
+        count = "1 task is" if waiting == 1 else f"{waiting} tasks are"
+        print(f"{path}: {count} no longer in the map, and left alone; open the map in jiyuu to choose", file=sys.stderr)
     if result.changed:
         document.save(doc)
         if doc.conflicted:

@@ -130,6 +130,9 @@ key. (`jiyuu/model.py` also imports `short_hash`.)
 - A change to the grammar, to how a header is read or checked in general, or to sections
   keyed by hash belongs in inkfile, which must stay generic: nothing about maps goes there.
   Releasing one takes a new tag there, then the new tag in `pyproject.toml` and `uv lock`.
+- The end of a body line can hold a marker (`^7be4`), which finds the node's `ink:nodes` entry
+  after an edit by hand. Its syntax and matching are inkfile's; what has an entry, and so a
+  marker, is `mapfile.py`'s. Nothing about markers is stored on `Node`.
 - Split a file's text into lines with `ink.split_lines`, never `str.splitlines`, which also
   ends lines at characters the format does not.
 

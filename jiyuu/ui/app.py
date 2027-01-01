@@ -143,6 +143,9 @@ DRAG_EDGE_MARGIN = 40.0
 DRAG_EDGE_PAN = 12.0
 #: How often `_drag_ticker` runs while a drag is live, in seconds.
 DRAG_TICK = 0.1
+#: How many of the tasks no longer in the map are named in the banner asking about them.
+UNMATCHED_SHOWN = 5
+
 #: How long, in seconds, the pointer must sit over the same folded node during a drag
 #: before that node unfolds.
 DRAG_HOVER_UNFOLD_DELAY = 1.0
@@ -228,7 +231,7 @@ class MapWindow:
         #: The modifier keys held down: `"Control"` and `"Shift"`, whichever side of the
         #: keyboard they are on.
         self.held: set[str] = set()
-        self.editor = Editor(mindmap.root, mindmap.orphan_tasks)
+        self.editor = Editor(mindmap.root, mindmap.orphan_tasks, mindmap.unmatched_tasks)
         #: The node whose text is being edited, if any, and the field it is edited in.
         self.text_edit: TextEdit | None = None
         #: The node being dragged, if any.
@@ -462,20 +465,52 @@ class MapWindow:
         shown = self.editor.root
         selected_id = None if self.selected is shown else node_id(path_of(self.selected, shown))
         self.saving.doc.mindmap = mindmap
-        self.editor = Editor(mindmap.root, mindmap.orphan_tasks)
+        self.editor = Editor(mindmap.root, mindmap.orphan_tasks, mindmap.unmatched_tasks)
         self.navigator = Navigator(mindmap.root)
         same = (node for node in walk(mindmap.root) if node_id(path_of(node, mindmap.root)) == selected_id)
         self.selected = next(same, mindmap.root) if selected_id is not None else mindmap.root
         self.drawing.urgent = set()
         self.redraw()
         self.page.update(self.layer, self.surface)
+        self._ask_unmatched()
         self.tasks.request()
+
+    def _ask_unmatched(self) -> None:
+        """Asks what to do with the tasks whose node was not found when the map was read, if
+        there are any: nothing tells a line deleted in a text editor from one reworded there.
+        Without an answer they stay as they are, and are asked about when the map is next
+        opened or read again. Each is named with its taskwarrior project, on a line of its own."""
+        links = self.mindmap.unmatched_tasks
+        if not links:
+            self.saving.withdraw()
+            return
+        names = [link.label for link in links[:UNMATCHED_SHOWN]]
+        if len(links) > UNMATCHED_SHOWN:
+            names.append(f"and {len(links) - UNMATCHED_SHOWN} more")
+        count = "1 task is" if len(links) == 1 else f"{len(links)} tasks are"
+        self.saving.ask(
+            "\n".join([f"{count} no longer in the map:", *names]),
+            [
+                ("Delete in taskwarrior", lambda: self._settle_unmatched(delete=True)),
+                ("Keep in taskwarrior", lambda: self._settle_unmatched(delete=False)),
+                ("Not now", lambda: None),
+            ],
+        )
+
+    def _settle_unmatched(self, delete: bool) -> None:
+        """Does what the answer to `_ask_unmatched` says, as a change that can be undone."""
+        version = self.editor.version
+        selected = self.editor.settle_unmatched(self.selected, delete)
+        if self.editor.version != version:
+            self.show_change(selected, reveal=False)
 
     def apply_sync(self, result: tasksync.SyncResult) -> None:
         """Makes the changes a sync with taskwarrior brought to the map, and draws the
         tasks it found urgent as such. The changes are not added to the undo history; the
         selection moves to the root if the node selected was deleted."""
         changed = tasksync.apply(self.mindmap, result)
+        if result.projects and self.saving.question is not None:
+            self._ask_unmatched()  # again, now that it can say where the tasks were
         urgent = {node for node, urgency in result.urgency.items() if urgency >= self.tasks.threshold}
         urgent_changed = urgent != self.drawing.urgent
         self.drawing.urgent = urgent
@@ -551,6 +586,7 @@ class MapWindow:
         self.window_size = (event.width, event.height)
         if first:
             self.centre_on_root()
+            self._ask_unmatched()
 
     def _on_scale_start(self, event: ft.ScaleStartEvent) -> None:
         # A drag starts only on a node, with one pointer and Ctrl not held (which, held,

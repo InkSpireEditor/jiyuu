@@ -108,6 +108,11 @@ def changed_on_disk(doc: Document) -> bool:
     return content_hash(on_disk) != doc.last_io_hash
 
 
+def is_saved(doc: Document) -> bool:
+    """Whether saving `doc` would write the bytes it last read from its file or wrote to it."""
+    return content_hash(mapfile.dump(doc.mindmap).encode("utf-8")) == doc.last_io_hash
+
+
 def save(doc: Document) -> None:
     """Writes `doc`'s map to its file, unless the file changed since `doc` last read or
     wrote it: then nothing is written, and `doc` is marked `conflicted`. Does nothing while

@@ -13,7 +13,9 @@ it needs from the user:
 - a banner when a save fails, offering "Retry";
 - a dialog asking for a file name, when the map has none yet, before the first change to it
   is saved;
-- a banner with a message of the window's own (`notify`), closed with "Close".
+- a banner with a message of the window's own (`notify`), closed with "Close";
+- a banner with a question of the window's own (`ask`). Any other banner or dialog is shown
+  before it, and it is shown again once that one is closed, until it is answered.
 
 Saves and checks run on the page's event loop, which is also where Flet calls the window's
 own event handlers, so neither runs while a change to the map is half made.
@@ -29,6 +31,7 @@ import flet as ft
 
 from ..document import Autosave, Document, changed_on_disk, free_path, keep_mine, reload, save_as
 from ..formats import ink
+from ..formats.ink import ERROR, Problem
 from ..model import MindMap
 from ..theme import Theme
 from .dialogs import FileNameDialog
@@ -41,6 +44,16 @@ def window_title(doc: Document) -> str:
     """The window's title for `doc`: the name of the file it is saved to, or of the file it
     was opened from while it has none."""
     return f"{(doc.path or doc.source).name} — jiyuu"
+
+
+def _reasons(problems: list[Problem]) -> str:
+    """The errors among `problems`, which made a file unreadable, as one line, each with the
+    line of the file it is on."""
+    return "; ".join(
+        f"line {problem.line}: {problem.message}" if problem.line else problem.message
+        for problem in problems
+        if problem.level == ERROR
+    )
 
 
 class Saving:
@@ -75,6 +88,11 @@ class Saving:
         self.autosave = Autosave(doc, self._schedule, self._show_conflict)
         #: The banner or the file name dialog shown, if any.
         self.shown: ft.Banner | FileNameDialog | None = None
+        #: The question waiting for an answer, if any: its message, and each answer's button
+        #: label and what it does.
+        self.question: tuple[str, list[tuple[str, Callable[[], None]]]] | None = None
+        #: Whether the banner shown is that question.
+        self.asking = False
         page.run_task(self._watch)
 
     def changed(self) -> None:
@@ -137,11 +155,41 @@ class Saving:
         if not isinstance(self.shown, FileNameDialog):
             self._show_banner(message, [("Close", lambda _event: self._close_shown())])
 
+    def ask(self, message: str, answers: list[tuple[str, Callable[[], None]]]) -> None:
+        """Asks the question `message` in a banner with one button per `(label, action)` in
+        `answers`, instead of the question asked before, if any."""
+        self.question = (message, answers)
+        if self.shown is None or self.asking:
+            self._show_question()
+
+    def withdraw(self) -> None:
+        """Drops the question waiting for an answer, if any."""
+        self.question = None
+        if self.asking:
+            self._close_shown()
+
+    def _show_question(self) -> None:
+        """Shows the question waiting for an answer, if any."""
+        if self.question is None:
+            return
+        message, answers = self.question
+
+        def answer(action: Callable[[], None]) -> Callable[[ft.Event], None]:
+            def clicked(_event: ft.Event) -> None:
+                self.withdraw()
+                action()
+
+            return clicked
+
+        self._show_banner(message, [(label, answer(action)) for label, action in answers])
+        self.asking = True
+
     def _show_banner(self, message: str, actions: list[tuple[str, Callable[[ft.Event], None]]]) -> None:
         """Shows a banner with `message` and one button per `(label, handler)`, replacing
         any banner already shown."""
         if isinstance(self.shown, ft.Banner):
             self.page.pop_dialog()
+        self.asking = False
         colors = self.theme.root
         self.shown = ft.Banner(
             bgcolor=colors.background,
@@ -154,20 +202,23 @@ class Saving:
         self.page.show_dialog(self.shown)
 
     def _close_shown(self) -> None:
-        """Closes the banner or dialog shown, and hands the keyboard back."""
+        """Closes the banner or dialog shown, hands the keyboard back, and shows the question
+        still waiting for an answer, if any."""
         self.shown = None
+        self.asking = False
         self.page.pop_dialog()
         self.on_done()
+        self._show_question()
 
     def _reload(self, _event: ft.Event) -> None:
         problems = reload(self.doc)
         if self.doc.conflicted:
-            reasons = "; ".join(problem.message for problem in problems)
             self._show_banner(
-                f"{self.doc.path} could not be read: {reasons}",
+                f"{self.doc.path} could not be read: {_reasons(problems)}",
                 [("Reload", self._reload), ("Keep mine", self._keep_mine)],
             )
             return
+        self.question = None  # about the map shown until now
         self._close_shown()
         self.on_reload(self.doc.mindmap)
 
@@ -222,3 +273,4 @@ class Saving:
         # Without a name chosen, the dialog is shown again at the next change.
         self.shown = None
         self.on_done()
+        self._show_question()

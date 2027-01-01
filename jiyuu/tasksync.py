@@ -16,6 +16,9 @@ record:
   tasks of other task nodes in that branch are deleted in taskwarrior too.
 - A node that is no longer a task, and a link whose node is gone from the map
   (`MindMap.orphan_tasks`), have their task deleted in taskwarrior, and the link dropped.
+- A link whose node was not found when the file was read (`MindMap.unmatched_tasks`) is left
+  alone, and so is its task. If the link does not say which project the task is in, that
+  is read from taskwarrior, for the user to be told where the task was in the map.
 
 Every task gets as its `project` the map's file name without its suffix, followed by the
 texts of the nodes above the task, the root's left out, joined with dots (`task_project`):
@@ -44,13 +47,15 @@ does all three in turn.
 A task created by a sync gets a uuid derived from the map's path and the node's id
 (`uuid.uuid5`), rather than a random one. If the map could not be saved after a sync, the
 node is still unlinked at the next sync, which then updates the same task instead of
-creating a second one.
+creating a second one. A uuid another link of the map already has is not given again: a new
+node can have the id that a synced one had before it was renamed.
 """
 
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Collection
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -100,6 +105,8 @@ class Snapshot:
 
     tasks: tuple[TaskState, ...]
     orphans: tuple[TaskLink, ...]
+    #: The links of the tasks a sync leaves alone (`MindMap.unmatched_tasks`).
+    unmatched: tuple[TaskLink, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,6 +130,8 @@ class SyncResult:
     removed: list[Node] = field(default_factory=list)
     #: The uuids of the orphaned links dropped.
     dropped_orphans: list[str] = field(default_factory=list)
+    #: The project of each unmatched link that did not record it, by uuid.
+    projects: dict[str, str] = field(default_factory=dict)
     #: The urgency taskwarrior gives each task node that is not done.
     urgency: dict[Node, float] = field(default_factory=dict)
     #: How many tasks were created, updated from the map, updated from taskwarrior into the
@@ -159,12 +168,28 @@ def snapshot(mindmap: MindMap) -> Snapshot:
             visit(child, (*above, node))
 
     visit(mindmap.root, ())
-    return Snapshot(tuple(states), tuple(mindmap.orphan_tasks))
+    return Snapshot(tuple(states), tuple(mindmap.orphan_tasks), tuple(mindmap.unmatched_tasks))
 
 
-def new_uuid(map_path: Path, key: str) -> str:
-    """The uuid a task created for the node with id `key`, in the map at `map_path`, gets."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{map_path.as_uri()}#{key}"))
+def new_uuid(map_path: Path, key: str, taken: Collection[str] = ()) -> str:
+    """The uuid a task created for the node with id `key`, in the map at `map_path`, gets:
+    the first of those derived from the two that is not in `taken`."""
+    name = f"{map_path.as_uri()}#{key}"
+    candidate, number = str(uuid.uuid5(uuid.NAMESPACE_URL, name)), 1
+    while candidate in taken:
+        number += 1
+        candidate = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{name}#{number}"))
+    return candidate
+
+
+def _task_uuids(snap: Snapshot, map_path: Path) -> dict[Node, str]:
+    """The uuid of the task of each node in `snap`: its link's, or a new one."""
+    links = [*(state.link for state in snap.tasks), *snap.orphans, *snap.unmatched]
+    taken = {link.uuid for link in links if link is not None}
+    return {
+        state.node: state.link.uuid if state.link is not None else new_uuid(map_path, state.key, taken)
+        for state in snap.tasks
+    }
 
 
 def _importable(stored: dict) -> dict:
@@ -308,7 +333,8 @@ class _Run:
             stored = after.get(task_uuid)
             if stored is None:
                 raise TaskwarriorError(f"task import: task {task_uuid} was not imported")
-            link = TaskLink(task_uuid, stored.get("modified", ""), text, task)
+            project = task_project(self.map_path, state.ancestors)
+            link = TaskLink(task_uuid, stored.get("modified", ""), text, task, project)
             if (text, task, link) != (state.text, state.task, state.link):
                 self.result.updates.append(Update(state.node, text, task, link))
             if stored.get("status") in _OPEN_STATUSES:
@@ -320,12 +346,11 @@ def run_sync(snap: Snapshot, taskwarrior: Taskwarrior, map_path: Path, map_time:
     at `map_time` (an aware `datetime`), with taskwarrior; returns what to change in the map.
     Changes nothing in the map itself. Raises `TaskwarriorError` if a `task` command fails.
     """
-    uuids = {
-        state.node: state.link.uuid if state.link is not None else new_uuid(map_path, state.key)
-        for state in snap.tasks
-    }
+    uuids = _task_uuids(snap, map_path)
+    nameless = [link.uuid for link in snap.unmatched if not link.project]
     exported = {
-        task["uuid"]: task for task in taskwarrior.export([*uuids.values(), *(link.uuid for link in snap.orphans)])
+        task["uuid"]: task
+        for task in taskwarrior.export([*uuids.values(), *(link.uuid for link in snap.orphans), *nameless])
     }
     run = _Run(exported, map_path, map_time)
     removed = {
@@ -340,6 +365,11 @@ def run_sync(snap: Snapshot, taskwarrior: Taskwarrior, map_path: Path, map_time:
     for link in snap.orphans:
         run.delete(link.uuid)
         run.result.dropped_orphans.append(link.uuid)
+    run.result.projects = {
+        task_uuid: exported[task_uuid]["project"]
+        for task_uuid in nameless
+        if exported.get(task_uuid, {}).get("project")
+    }
     taskwarrior.import_tasks(run.imports)
     run.read_back({task["uuid"]: task for task in taskwarrior.export(list(run.kept))})
     return run.result
@@ -369,6 +399,10 @@ def apply(mindmap: MindMap, result: SyncResult) -> bool:
     if len(kept) != len(mindmap.orphan_tasks):
         mindmap.orphan_tasks[:] = kept
         changed = True
+    for index, link in enumerate(mindmap.unmatched_tasks):
+        if not link.project and link.uuid in result.projects:
+            mindmap.unmatched_tasks[index] = replace(link, project=result.projects[link.uuid])
+            changed = True
     result.changed = changed
     return changed
 

@@ -45,7 +45,7 @@ def test_worked_example_reads_to_the_documented_tree() -> None:
     assert root.text == "Project"
 
     goals, risks = root.children
-    assert (goals.text, goals.side, goals.folded) == ("Goals", "right", False)
+    assert (goals.text, goals.side, goals.folded) == ("Goals", "right", None)
     assert [child.text for child in goals.children] == ["I/O"]
 
     assert (risks.text, risks.side, risks.folded) == ("Risks", "left", True)

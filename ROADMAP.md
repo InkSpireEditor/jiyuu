@@ -47,7 +47,7 @@ Status values: `todo`, `in progress`, `done`, `blocked: <reason>`.
 | `ink:nodes` holds per-node metadata (folded, side), keyed by node ID | `ink-format.md`: metadata derived from the body goes in a section after it |
 | Node ID: blake2b of a JSON-encoded path, first 16 hex chars | Same primitive and length as inkspire's `paragraph_hash`; JSON encoding removes every escaping question a delimiter-joined path would raise |
 | Same-text siblings get an occurrence number (1, 2, 3, ...) inside the path | Each can be folded or sided independently |
-| An `ink:nodes` entry matching no current node is dropped on save; the node gets defaults | Metadata can be recalculated, never needed to keep the tree |
+| An `ink:nodes` entry matching no current node, by its marker or its id, is dropped on save; the node gets defaults. A task's entry is kept (step 29) | Metadata can be recalculated, never needed to keep the tree; a task's link cannot be |
 | FreeMind-style layout: the root forks into an independent left column and an independent right column; every other node's children stay on their ancestor's side | User's choice |
 | Layout defaults: node padding 16px horizontal / 8px vertical each side, vertical gap between sibling subtrees 12px, horizontal gap between a parent's edge and its children's edge 48px | Concrete numbers needed to implement step 3; no visual design pass has been done — revisit once the viewer is on screen |
 | `.mm` read and written; Freeplane data jiyuu does not model is dropped | User has Freeplane maps |
@@ -100,6 +100,11 @@ Status values: `todo`, `in progress`, `done`, `blocked: <reason>`.
 | The `.ink` grammar comes from the inkfile library, a Git dependency pinned to a tag, instead of the copy made in step 7 (step 28) | User's choice: one implementation for jiyuu and, later, inkspire-api, whose copies had begun to differ; a tag needs no PyPI account |
 | inkfile holds the grammar, the header checks and sections keyed by hash; `ink:nodes`, `kind` and the outline stay in jiyuu (step 28) | The library is a general format that names no program using it |
 | An `ink:meta` section that cannot be read is written back as it is, without `kind: mindmap` (step 28) | A typing mistake in a header written by hand made the next save erase it |
+| Markers are the start of the node's current id, computed again at each save, rather than fixed once (step 29) | User's choice. Measured on a user's map of 625 nodes: nothing to store on a node, for 1.4 body lines changed by a rename on average instead of 1 |
+| A file with text after a marker is refused (step 29) | User's choice; it keeps inkfile's grammar simple |
+| Unfolding keeps the entry, as `folded: "false"` (step 29) | User's choice; folding then changes no body line after the first time |
+| A task whose node is not found after a hand edit is kept, and the window asks (step 29) | A line deleted by hand cannot be told from one reworded with its marker erased |
+| A new task never gets a uuid that another link of the map has (step 29) | A new node has the id a renamed one had; both were given one uuid, and the new task never reached taskwarrior |
 
 ## The `.ink` map file
 
@@ -124,6 +129,11 @@ title: Project
 "7be48fc73f0ebe9c": {side: "right"}
 "32a21dfedf2cf99c": {side: "left"}
 ```
+
+Since step 29 a file also has `markers: true` in `ink:meta` and a marker at the end of each
+line whose node has an entry (`- Goals ^7be4`). Where this chapter says that an entry is looked
+up by the node's id, its marker is followed first, and "Applying metadata on load" below is
+replaced by step 29 and `formats/mapfile.py`.
 
 `ink:meta` → `ink:body` → `ink:nodes` is the pipeline a reader follows:
 
@@ -322,8 +332,8 @@ check.
 
 Known keys inside an entry: `side` (`"left"` or `"right"`, meaningful only on first-level
 nodes — written for every first-level node, so layout does not depend on re-running the
-balancing rule the same way twice), `folded` (`"true"` only; its absence means unfolded, so a
-map with nothing folded has no `folded` keys at all). Any other key already present in an
+balancing rule the same way twice), `folded` (`"true"`, or `"false"` on a node unfolded since;
+its absence means never folded, so a map in which nothing was folded has no `folded` keys). Any other key already present in an
 entry is kept on save as long as that entry's node still exists; an entry whose key matches no
 current node's `node_id` is dropped.
 
@@ -2683,6 +2693,118 @@ text; the uuid and `synced` are made up):
 - Done when: the three gates pass, `tests/test_install.py` included, since it installs jiyuu
   with the Git dependency. **Met**: 532 tests (fewer than before, the grammar's having moved),
   pylint 10.00, ty clean.
+
+### Step 29: Markers, so that hand edits keep `ink:nodes`
+
+- [x] Status: `done`
+- Depends on: 21, 28.
+- Asked by the user: renaming a node in a text editor changes its id and those of the nodes
+  below it, so their `ink:nodes` entries are lost. For a task, the next sync then deletes the
+  taskwarrior task and creates another, without its tags and annotations. inkfile `v0.2.0` has
+  markers (its `docs/ink_format.md`, "Markers"): the start of an entry's id, at the end of the
+  node's line.
+- The example for this step. As saved by jiyuu (a task entry's other keys left out here):
+
+  ```
+  ===== ink:meta
+  kind: mindmap
+  markers: true
+  ===== ink:body
+  - Project
+    - Goals ^7be4
+      - Foo ^0026
+        - Bar
+      - [x] Call Jane Doe ^262f
+  ===== ink:nodes
+  "7be48fc73f0ebe9c": {side: "left"}
+  "002666dd1098e570": {folded: "true"}
+  "262f8980eef22813": {kind: "task", text: "Call Jane Doe", ...}
+  ```
+
+  With `Goals` changed to `Main goals` and the task to `Call Jane Doe today` in a text editor,
+  all three entries are found. The next save writes `Main goals ^943f`, `Foo ^bbdd` and
+  `[ ] Call Jane Doe today ^f002`, with the entries under `943fbf07182b43c3`,
+  `bbdd5fd2d27d6c06` and `f002b99c819da88a`. The next sync renames the taskwarrior task.
+- **Writing.**
+  - `mapfile.dump` adds `markers: true` to a header that has no `markers` key, as it does for
+    `kind`. A header with `markers: false`, or one that cannot be read, is left as it is, and
+    the body is then written without markers and without quoting.
+  - A node has a marker if, and only if, it has an entry. Markers come from
+    `make_markers` on every key of the section, the uuids included. A marker goes after a
+    task's fields: `- [ ] Foo  due:2026-10-25 ^262f`.
+  - A node's text goes through `quote_text` before the escapes `body` already has; reading
+    removes those escapes, then calls `unquote_text`.
+  - Nothing about markers is stored on `Node`: they are computed at each save.
+- **Reading.**
+  - In a file with markers, `read_markers` runs first. If it returns `None`, there is no map:
+    the file is refused, with the line of each marker that has text after it.
+  - The nodes in body order are the lines that are not blank, in order. That gives each node
+    its line, and `match_markers` its entry.
+  - A task entry still without a node goes to the first task with the same text and no entry,
+    as today.
+- **Old files** have no `markers` key and are read as today. They get their markers at the
+  first save. A text that looks like a marker is put in quotes then. Comments in `ink:meta`
+  are lost at that save, since a key is added to it.
+- **Folding.** `Node.folded` becomes `bool | None`, `None` meaning never folded. Unfolding
+  writes `folded: "false"` and keeps the entry and the marker, so that folding and unfolding
+  change one line of `ink:nodes` and none of the body, after the first time. A node never
+  folded gets no entry for it. `add_child` and `move_to` set `False` only on a node that is
+  folded.
+- **Tasks whose node is not found.**
+  - `MindMap.unmatched_tasks` holds them, apart from `orphan_tasks`, which keeps the tasks
+    deleted in jiyuu. A sync deletes the second and leaves the first alone.
+  - They are written under their uuid with `unmatched: "true"`, and read back as unmatched.
+    One goes back to a node if a task with its text and no entry appears.
+  - Consequence: deleting a task's line in a text editor no longer deletes its taskwarrior
+    task until the user says so.
+  - The window shows a banner when a map it opens or reads again has any: "3 tasks are no
+    longer in the map:", then one per line with its taskwarrior project, `example.Goals: Foo`
+    (five at most, then "and 2 more"), with
+    "Delete in taskwarrior" (moved to `orphan_tasks`), "Keep in taskwarrior" (the link is
+    dropped; the task stays there, no longer synced) and "Not now" (asked again when the map
+    is next opened or read). The choice is for all of them, and can be undone until the next
+    sync. A banner about a conflict or a failed save is shown first.
+  - `jiyuu task-sync` asks nothing: it prints each of them, and that the window decides.
+- **`jiyuu ink maintenance <path>`** reads a file and writes it back if that changes it: an old
+  file gets its markers, and a file edited by hand its new ids, without opening the window.
+  It refuses a file that cannot be read into a map or whose reading reports an error, and
+  exits with status 1. It calls no taskwarrior.
+- Tasks:
+  - [x] `pyproject.toml`, `uv.lock`: inkfile `v0.2.0`. `formats/ink.py` re-exports the marker
+        functions.
+  - [x] `body.py`, `mapfile.py`, `model.py`: reading, writing and `unmatched_tasks` as above.
+  - [x] `editing.py`, `mm.py`: `folded` as above, and undo for the banner's choice.
+  - [x] `tasksync.py`, `cli.py`: unmatched tasks; `ink maintenance`.
+  - [x] `ui/`: the banner; the message for a file that cannot be read again gives the line.
+  - [x] README, `docs/example.ink`, `CLAUDE.md`, and this file's "The `.ink` map file" and
+        Decisions, which say that an entry matching no node is dropped.
+  - [x] Found while doing it: `tasksync.new_uuid` gave a new task the uuid of a synced one
+        that had been renamed, in the window or by hand, and only one of them reached
+        taskwarrior. A uuid another link has is now passed over.
+- As built:
+  - The user asked for the project in the banner after seeing it. The node is gone by then, so
+    `TaskLink.project`, and `project` in a task's entry, hold the one it had at the last sync.
+    A link made before this gets it at its next sync, and an unmatched one from taskwarrior.
+  - In a header that is not valid YAML, the line `markers: true` is still looked for. Its
+    markers would otherwise become part of the texts, and the tasks be created again.
+  - A `side` is applied only to a child of the root, now that an entry can follow its node
+    deeper.
+- Tests:
+  - [x] The example above, before and after the edit, and its sync against
+        `FakeTaskwarrior`: nothing created or deleted, one task updated.
+  - [x] Hand edits: a reworded branch, a moved branch, an identical line inserted above, a line
+        copied with its marker, an erased marker, text after a marker (refused).
+  - [x] Every existing `.ink` fixture, which has no markers, reads as before; saved, it reads
+        back as the same map.
+  - [x] Random maps whose texts hold markers, quotes, checkboxes and fields read back the same.
+  - [x] Folding then unfolding; undo of both; an unmatched task kept over a sync, a save and a
+        reopening, then each of the banner's three buttons; `ink maintenance` run twice, the
+        second time writing nothing.
+- Done when: the three gates pass, `tests/test_install.py` included, and a copy of one of the
+  user's own maps, outside the repository, reads back with every entry on its node after
+  every line of it was reworded. The user checks the banner in the window. **Met**:
+  576 tests, pylint 10.00, ty clean; on copies of both of the user's maps every entry
+  stayed on its node. The user checked the banner, before the project was added to it.
 
 ## Later (not scheduled)
 
