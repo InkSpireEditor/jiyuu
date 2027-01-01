@@ -300,7 +300,9 @@ jiyuu ships type annotations (`py.typed`).
   letters, and can be wrong for a key whose shifted character differs from its name, such as
   the digit row of an AZERTY keyboard. Every character after it is typed normally.
 - Node text is one line. Notes, icons, links and styles from Freeplane maps are not read,
-  and so are not written back by an export.
+  and so are not written back by an export. Attributes are, each value as text; of several
+  attributes with the same name on a node, only the first is read. An export does not hold the
+  rules that colour nodes by their attributes.
 
 ## Development
 

@@ -53,7 +53,7 @@ def test_worked_example_reads_to_the_documented_tree() -> None:
 
 
 def test_freeplane_extras_are_dropped_with_warnings_but_lose_no_node() -> None:
-    """`map_styles`, `attribute_registry`, `icon`, `attribute` and a note are all dropped
+    """`map_styles`, `attribute_registry`, `icon` and a note are all dropped
     (the note specifically must never be read as the node's own text), a cloned node (no
     `TEXT`, no rich text) reads as an empty node, and every real node still comes through.
     """
@@ -65,12 +65,13 @@ def test_freeplane_extras_are_dropped_with_warnings_but_lose_no_node() -> None:
     goals, clone = root.children
     assert goals.text == "Goals"  # not overwritten by the <richcontent TYPE="NOTE">
     assert clone.text == ""
+    assert goals.attributes == {"Owner": "Team"}
 
     joined = " ".join(warnings)
     assert "attribute_registry" in joined
     assert "map_styles" in joined
     assert "icon" in joined
-    assert "attribute" in joined
+    assert "<attribute>" not in joined
     assert "clone" in joined.lower()
     # the NOTE itself is a recognised richcontent type, not an unknown dropped element
     assert "richcontent" not in joined
@@ -213,9 +214,9 @@ def test_read_map_reports_a_file_that_cannot_be_read(tmp_path: Path) -> None:
 
 
 def _shape(node: Node, depth: int = 0) -> tuple:
-    """`node`'s text, folding, side (first level only) and children, recursively."""
+    """`node`'s text, folding, side (first level only), attributes and children, recursively."""
     side = node.side if depth == 1 else None
-    return (node.text, node.folded, side, [_shape(child, depth + 1) for child in node.children])
+    return (node.text, node.folded, side, list(node.attributes.items()), [_shape(child, depth + 1) for child in node.children])
 
 
 def _mixed_tree() -> MindMap:
@@ -228,11 +229,12 @@ def _mixed_tree() -> MindMap:
         children=[Node(text="Résumé"), Node(text="Foo"), Node(text="Foo", children=[Node(text='"Bar"')])],
     )
     risks = Node(text="Risks", side="left", children=[Node(text="Qux", folded=True, children=[Node(text="Baz")])])
-    return MindMap(root=Node(text="Project", children=[goals, risks]))
+    goals.attributes = {"status": "draft", "full name": 'Jane "Doe" & <co>', "é": ""}
+    return MindMap(root=Node(text="Project", attributes={"b": "1", "a": " 2 "}, children=[goals, risks]))
 
 
 def test_write_then_read_gives_back_the_same_tree() -> None:
-    """Text, folding and first-level sides come back exactly; nothing is reported."""
+    """Text, folding, first-level sides and attributes, in order, come back exactly; nothing is reported."""
     mindmap = _mixed_tree()
     read_back, warnings = read(write(mindmap))
     assert warnings == []
@@ -264,3 +266,33 @@ def test_write_marks_folding_and_sides_only_where_they_apply() -> None:
     assert project.get("FOLDED") is None and project.get("POSITION") is None
     assert goals.get("POSITION") == "right"
     assert goals[0].get("POSITION") is None
+
+
+def test_attributes_are_read_in_order_and_what_is_wrong_with_them_is_reported() -> None:
+    """The first of two with one name, no value as an empty one, a typed value as its text,
+    and a line break as a space."""
+    mindmap, warnings = read(
+        '<map><node TEXT="Project"><attribute NAME="b" VALUE="1" OBJECT="Foo|1"/><node TEXT="Goals"/>'
+        '<attribute NAME="a"/><attribute NAME="b" VALUE="2"/><attribute VALUE="3"/>'
+        '<attribute NAME="c" VALUE="one&#xa;two"/></node></map>'
+    )
+    assert mindmap is not None
+    assert list(mindmap.root.attributes.items()) == [("b", "1"), ("a", ""), ("c", "one two")]
+    assert [child.text for child in mindmap.root.children] == ["Goals"]
+    assert len(warnings) == 3
+    for warning, part in zip(warnings, ("another attribute 'b'", "no NAME", "line break in attribute 'c'"), strict=True):
+        assert part in warning
+
+
+def test_attributes_are_written_before_the_children() -> None:
+    root = StdET.fromstring(write(_mixed_tree()))
+    assert [child.tag for child in root[0]] == ["attribute", "attribute", "node", "node"]
+    assert root[0][0].attrib == {"NAME": "b", "VALUE": "1"}
+
+
+def test_a_control_character_does_not_make_an_export_unreadable() -> None:
+    """XML does not allow it, and a value in a `.ink` file can hold one."""
+    node = Node(text="Foo\x01", attributes={"a\x02": "b\x1f c"})
+    mindmap, warnings = read(write(MindMap(root=node)))
+    assert mindmap is not None and not warnings
+    assert (mindmap.root.text, mindmap.root.attributes) == ("Foo", {"a": "b c"})

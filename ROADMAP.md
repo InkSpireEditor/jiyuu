@@ -2867,7 +2867,7 @@ be delivered alone.
 
 ### Step 32: Node colours chosen by attributes
 
-- [ ] Status: `in progress`
+- [x] Status: `done`
 - Depends on: 31.
 - The issue's "Colours". `colors` is declared to `ink.check` like `kind`, so a warning is on
   the line of the `colors` key, and its message names the rule. The header's text is kept while
@@ -2885,14 +2885,17 @@ be delivered alone.
 
 ### Step 33: Attributes in Freeplane `.mm` files
 
-- [ ] Status: `todo`
+- [x] Status: `done`
 - Depends on: 30.
 - The issue's "Freeplane `.mm` files".
 - Tasks:
-  - [ ] `mm.py`: reading and writing; the limitations in README.
+  - [x] `mm.py`: reading and writing; the limitations in README.
 - Tests: the issue's "`.mm`"; a map with attributes exported and read again is the same.
 - Done when: the three gates pass, and Freeplane, if installed, shows the attributes of an
-  exported map.
+  exported map. **Met**: 664 tests, pylint 10.00, ty clean. Freeplane 1.13.4, run without a
+  window, read every attribute of an exported map, and jiyuu read back the file it saved.
+- As built: a control character, which XML does not allow, is left out of an export; one in a
+  node's text made the exported file unreadable before.
 
 ## Later (not scheduled)
 
