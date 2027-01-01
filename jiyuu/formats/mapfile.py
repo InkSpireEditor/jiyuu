@@ -298,6 +298,20 @@ def _marked_as_map(meta: dict[str, object], header: str | None) -> dict[str, obj
     return marked
 
 
+def _completed_header(document: ink.Document) -> str | None:
+    """The text of `document`'s header with a line at its end for each key `_marked_as_map`
+    adds to it, so that its comments and its layout are kept when it is written again. The text
+    as it is where such a line cannot be added, as in a header written `{kind: mindmap}`."""
+    header = document.header
+    if not header or not document.metadata:
+        return header
+    meta = _marked_as_map(document.metadata, header)
+    added = [f"{key}: {json.dumps(value)}\n" for key, value in meta.items() if key not in document.metadata]
+    completed = header + ("" if header.endswith("\n") else "\n") + "".join(added)
+    written = f"{ink.fence_line(ink.SECTION_META)}\n{completed}{ink.fence_line(ink.SECTION_BODY)}\n"
+    return completed if added and ink.parse(written).metadata == meta else header
+
+
 def _uses_markers(meta: dict[str, object], header: str | None) -> bool:
     """Whether the body written with `meta`, read from the text `header`, has markers.
 
@@ -343,7 +357,8 @@ def read(text: str) -> tuple[MindMap | None, list[Problem]]:
     fields from `ink:nodes`. The task links that belong to no node are in
     `MindMap.orphan_tasks` and `MindMap.unmatched_tasks`. `meta` becomes `MindMap.meta`, with
     `kind: mindmap` and `markers: true` added if missing (unless the section holds something
-    that cannot be read), its text becomes `MindMap.header`, and every section other than
+    that cannot be read), its text, with a line for each of these two, becomes
+    `MindMap.header`, and every section other than
     `body` and `nodes` is kept as text, to be written back as it was. Problems with the
     sections, the body and `ink:nodes` are numbered by line in the whole file, in line order.
 
@@ -368,7 +383,7 @@ def read(text: str) -> tuple[MindMap | None, list[Problem]]:
     return MindMap(
         root=root,
         meta=_marked_as_map(document.metadata, document.header),
-        header=document.header,
+        header=_completed_header(document),
         other_sections={name: section for name, section in document.sections.items() if name != ink.SECTION_NODES},
         orphan_tasks=orphans,
         unmatched_tasks=unmatched,

@@ -11,6 +11,14 @@ root: {text: "#eee8d5", background: "#073642"}
 task_done: {text: "#839496", background: "#073642"}
 # Urgent tasks: base3 on red.
 urgent: {text: "#fdf6e3", background: "#dc322f"}
+# The colours a map's rules can name: Solarized's own, with violet for purple.
+named:
+  red: {text: "#fdf6e3", background: "#dc322f"}
+  orange: {text: "#fdf6e3", background: "#cb4b16"}
+  yellow: {text: "#002b36", background: "#b58900"}
+  green: {text: "#002b36", background: "#859900"}
+  blue: {text: "#002b36", background: "#268bd2"}
+  purple: {text: "#fdf6e3", background: "#6c71c4"}
 levels:
   - {text: "#002b36", background: "#b58900"}
   - {text: "#fdf6e3", background: "#cb4b16"}

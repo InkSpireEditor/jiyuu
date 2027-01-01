@@ -3,7 +3,8 @@
 A theme names a colour for each part of a drawn map: the canvas behind it, its edges (also
 used for node borders), the selected node, the root, one text/background pair per depth
 level below the root, reused from the first once a map is deeper than the theme has levels
-for, a pair for tasks that are done, and a pair for tasks that taskwarrior finds urgent.
+for, a pair for tasks that are done, a pair for tasks that taskwarrior finds urgent, and a
+pair for each colour a map's own rules can name (see `jiyuu.coloring`).
 Themes live in files rather than in code so that one can be changed, or a new one written,
 without touching anything else; `jiyuu/assets/themes/README.md` describes the
 format and where each bundled theme's colours come from.
@@ -16,11 +17,14 @@ checked rather than judged by eye.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
 import yaml
+
+from .coloring import COLOR_NAMES
 
 #: The theme used when none is asked for.
 DEFAULT_THEME = "tokyonight-night"
@@ -61,6 +65,8 @@ class Theme:
     task_done: Colors
     #: A task that is urgent, at any depth. Its border is drawn in the text colour.
     urgent: Colors
+    #: How each of `COLOR_NAMES` is drawn.
+    named: Mapping[str, Colors]
 
     def for_depth(self, depth: int) -> Colors:
         """The colours for a node `depth` levels below the root (`0` is the root itself)."""
@@ -108,13 +114,29 @@ def _pair(data: dict, key: str, source: Path) -> Colors:
     )
 
 
+def _named(data: dict, source: Path) -> dict[str, Colors]:
+    """How each of `COLOR_NAMES` is drawn: as `data["named"]` says, and as in the default
+    theme for those it leaves out."""
+    given = data.get("named")
+    if given is None:
+        given = {}
+    if not isinstance(given, dict):
+        raise ThemeError(f"{source}: 'named' must be a mapping from colour names to colours")
+    unknown = [name for name in given if name not in COLOR_NAMES]
+    if unknown:
+        raise ThemeError(f"{source}: 'named' has {unknown[0]!r}, not one of {', '.join(COLOR_NAMES)}")
+    # The default theme has every name, so reading it does not come back here for it.
+    others = load_theme(DEFAULT_THEME).named if len(given) < len(COLOR_NAMES) else {}
+    return {name: _pair(given, name, source) if name in given else others[name] for name in COLOR_NAMES}
+
+
 def load_theme(name_or_path: str) -> Theme:
     """The theme named `name_or_path` among the bundled ones, or read from the file at that
     path if it is not one of their names.
 
     Raises `ThemeError`, naming the file and the problem, for a file that does not exist,
-    is not a YAML mapping, is missing a key, holds a colour that is not `"#rrggbb"`, or has
-    no levels at all.
+    is not a YAML mapping, is missing a key, holds a colour that is not `"#rrggbb"`, has no
+    levels at all, or has a name in `named` that is not one of `COLOR_NAMES`.
     """
     bundled = THEMES_DIR / f"{name_or_path}.yaml"
     source = bundled if bundled.is_file() else Path(name_or_path)
@@ -142,4 +164,5 @@ def load_theme(name_or_path: str) -> Theme:
         ),
         task_done=_pair(data, "task_done", source),
         urgent=_pair(data, "urgent", source),
+        named=_named(data, source),
     )

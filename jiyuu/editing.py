@@ -1,5 +1,5 @@
 """Changing a map's tree: adding, deleting, renaming, moving, folding and re-siding nodes,
-making them tasks and ticking tasks done, with undo.
+making them tasks, ticking tasks done and setting attributes, with undo.
 
 An `Editor` holds one tree. Each of its commands takes the selected node, changes the tree
 in place, and returns the node to select afterwards. A command that would change nothing —
@@ -13,8 +13,8 @@ the same side. A new sibling of a first-level node goes on that node's side, and
 promoted to the first level goes on the side of the node it came out of.
 
 Undo restores the tree onto the very `Node` objects it was made of, rather than swapping in
-a copy of it: before each command, every node's text, folding, side, task, task link and
-list of children is recorded, along with the map's two lists of task links, and undoing
+a copy of it: before each command, every node's text, folding, side, task, task link,
+attributes and list of children is recorded, along with the map's two lists of task links, and undoing
 writes those values back. A node that a command removed is still
 referenced by that record, so undoing brings the same object back. A caller that keeps
 something per `Node` object, such as the shapes a window draws each node with, can
@@ -29,6 +29,7 @@ The links of tasks whose node was not found when the file was read
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .model import Node, Task, TaskLink, parent_of, walk
@@ -36,9 +37,11 @@ from .model import Node, Task, TaskLink, parent_of, walk
 #: How many commands can be undone; the oldest is dropped first.
 UNDO_LIMIT = 100
 
-#: One node's recorded values: the node, its text, folded, side, task, task link, and a copy
-#: of its children.
-_NodeState = tuple[Node, str, bool | None, str | None, Task | None, TaskLink | None, list[Node]]
+#: One node's recorded values: the node, its text, folded, side, task, task link, and copies
+#: of its attributes and of its children.
+_NodeState = tuple[
+    Node, str, bool | None, str | None, Task | None, TaskLink | None, dict[str, str], list[Node]
+]
 
 
 @dataclass
@@ -265,6 +268,15 @@ class Editor:
             return node
         return self.set_task(node, replace(node.task, done=not node.task.done))
 
+    def set_attributes(self, node: Node, attributes: Mapping[str, str]) -> Node:
+        """Gives `node`, which can be the root, a copy of `attributes` instead of its own;
+        returns `node`. Does nothing if they are the same, in the same order."""
+        if list(node.attributes.items()) == list(attributes.items()):
+            return node
+        state = self._capture()
+        node.attributes = dict(attributes)
+        return self._record(state, node, node)
+
     def settle_unmatched(self, node: Node, delete: bool) -> Node:
         """Ends the wait on the tasks with no node in the map: with `delete`, a sync deletes
         them in taskwarrior; without, they stay there and the map forgets them. Returns
@@ -327,16 +339,20 @@ class Editor:
     def _capture(self) -> _State:
         """Every node's current values, the root's included, and the task links with no node."""
         nodes = [
-            (node, node.text, node.folded, node.side, node.task, node.task_link, list(node.children))
+            (
+                node, node.text, node.folded, node.side, node.task, node.task_link,
+                dict(node.attributes), list(node.children),
+            )
             for node in (self.root, *walk(self.root))
         ]
         return _State(nodes, list(self.orphan_tasks), list(self.unmatched_tasks))
 
     def _restore(self, state: _State) -> None:
         """Writes the values in `state` back onto their nodes and the task links with no node."""
-        for node, text, folded, side, task, task_link, children in state.nodes:
+        for node, text, folded, side, task, task_link, attributes, children in state.nodes:
             node.text, node.folded, node.side = text, folded, side
             node.task, node.task_link = task, task_link
+            node.attributes = dict(attributes)
             node.children = list(children)
         self.orphan_tasks[:] = state.orphan_tasks
         self.unmatched_tasks[:] = state.unmatched_tasks

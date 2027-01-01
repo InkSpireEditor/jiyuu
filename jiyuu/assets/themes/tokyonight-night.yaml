@@ -10,6 +10,14 @@ root: {text: "#c0caf5", background: "#292e42"}
 task_done: {text: "#737aa2", background: "#1f2335"}
 # Urgent tasks: red1 of the "storm" palette, which no level uses.
 urgent: {text: "#16161e", background: "#db4b4b"}
+# The colours a map's rules can name: the palette's own colours of these names.
+named:
+  red: {text: "#16161e", background: "#f7768e"}
+  orange: {text: "#16161e", background: "#ff9e64"}
+  yellow: {text: "#16161e", background: "#e0af68"}
+  green: {text: "#16161e", background: "#9ece6a"}
+  blue: {text: "#16161e", background: "#7aa2f7"}
+  purple: {text: "#16161e", background: "#bb9af7"}
 levels:
   - {text: "#16161e", background: "#7aa2f7"}
   - {text: "#16161e", background: "#bb9af7"}

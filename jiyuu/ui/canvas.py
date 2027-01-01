@@ -34,6 +34,7 @@ from dataclasses import dataclass
 import flet as ft
 import flet.canvas as cv
 
+from ..coloring import Rules, color_name
 from ..layout import Edge, LayoutSettings, Rect, node_label
 from ..measure import DEFAULT_FONT_SIZE
 from ..model import Node, depths, descendant_count, parent_of, walk
@@ -241,6 +242,9 @@ class MapDrawing:
         )
         #: The task nodes drawn as urgent; set by the window, used from the next `draw`.
         self.urgent: set[Node] = set()
+        #: The map's rules for colouring nodes by their attributes; set by the window, used
+        #: from the next `draw`.
+        self.rules: Rules = {}
         #: Box fills by colour, and text styles by colour and whether they strike the text
         #: through, each made the first time it is used.
         self._fills: dict[str, ft.Paint] = {}
@@ -352,7 +356,7 @@ class MapDrawing:
         for shape in (box.fill, box.border):
             shape.x, shape.y, shape.width, shape.height = rect.x, rect.y, rect.width, rect.height
         box.text.x, box.text.y = rect.x + rect.width / 2, rect.y + rect.height / 2
-        box.text.value = node_label(node)
+        box.text.value = node_label(node, self.settings)
         box.border.paint = self._paints.urgent_border if self._is_urgent(node) else self._paints.border
         self._colour(node, self._colors_of(node, selected))
 
@@ -378,13 +382,17 @@ class MapDrawing:
     def _colors_of(self, node: Node, selected: bool) -> Colors:
         """The colours `node`'s box is drawn in: the selection's if it is selected, else the
         theme's `task_done` if it is a task that is done, else its `urgent` if it is
-        urgent (see `_is_urgent`), else its depth's."""
+        urgent (see `_is_urgent`), else the one a rule of the map names for its attributes
+        (see `coloring.color_name`), else its depth's."""
         if selected:
             return self.theme.selection
         if node.task is not None and node.task.done:
             return self.theme.task_done
         if self._is_urgent(node):
             return self.theme.urgent
+        name = color_name(node, self.rules)
+        if name is not None:
+            return self.theme.named[name]
         return self.theme.for_depth(self._depths[node])
 
     def _is_urgent(self, node: Node) -> bool:

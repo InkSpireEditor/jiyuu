@@ -217,3 +217,13 @@ def test_text_that_would_read_differently_is_escaped_and_reads_back(text: str, t
 )
 def test_is_due_date(value: str, valid: bool) -> None:
     assert body.is_due_date(value) is valid
+
+
+@pytest.mark.parametrize("space", ["\t", "\u00a0", "\u2028", "  "])
+def test_a_field_like_word_after_any_whitespace_is_escaped(space: str) -> None:
+    """Every whitespace character separates a field from the text when it is read."""
+    node = Node(text=f"Foo{space}due:2026-10-25{space}priority:H", task=Task())
+    written = body.line_content(node)
+    assert written == f"[ ] Foo{space}due\\:2026-10-25{space}priority\\:H"
+    read, problems = _task_line(written)
+    assert (read.text, read.task, problems) == (node.text, Task(), [])

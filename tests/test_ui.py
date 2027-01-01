@@ -14,12 +14,12 @@ import pytest
 
 from jiyuu.document import Document, open_document
 from jiyuu.formats import mapfile, mm
-from jiyuu.layout import CHECKBOX, CHECKBOX_DONE, LayoutSettings, Plane, Rect, layout
+from jiyuu.layout import CHECKBOX, CHECKBOX_DONE, LayoutSettings, Plane, Rect, layout, node_label
 from jiyuu.measure import FixedMeasurer
 from jiyuu import tasksync
 from jiyuu.model import MindMap, Node, Task, TaskLink
 from jiyuu.theme import load_theme
-from jiyuu.ui.dialogs import FileNameDialog, TaskDialog
+from jiyuu.ui.dialogs import AttributesDialog, FileNameDialog, TaskDialog
 from jiyuu.ui.export import ask_export
 from jiyuu.ui.app import MIN_FIELD_WIDTH, MapLayer, MapWindow, TextEdit, typed_character
 from jiyuu.ui.canvas import MapDrawing, drop_target, marker_centre
@@ -411,7 +411,7 @@ def _submit(window: MapWindow, text: str) -> None:
 
 
 def _fill_of(window: MapWindow, node: Node) -> cv.Rect:
-    return _box(window.drawing, node.text)[0]
+    return _box(window.drawing, node_label(node, window.settings))[0]
 
 
 def _colour_of(window: MapWindow, node: Node) -> str | None:
@@ -1653,3 +1653,175 @@ def test_the_question_is_shown_again_once_the_project_is_known(tmp_path: Path, d
     messages = [_message(dialog) for dialog in page.dialogs]
     assert messages == ([] if dismissed else ["1 task is no longer in the map:\nmap.Goals: Foo 0"])
     assert links[0].project == "map.Goals"
+
+
+def _labels(window: MapWindow) -> list[str | None]:
+    """The text drawn in every box."""
+    return [text.value for _, _, text in _boxes(window.drawing)]
+
+
+def _attributes_dialog(window: MapWindow, node: Node) -> AttributesDialog:
+    """The dialog Ctrl+E opens on `node`."""
+    window.select(node)
+    _press_with(window, ["Control Left"], "E")
+    assert isinstance(window.node_dialog, AttributesDialog)
+    return window.node_dialog
+
+
+def _type(dialog: AttributesDialog, *pairs: tuple[str, str]) -> None:
+    """Types a name and a value in each of the last rows."""
+    for row, (name, value) in zip(dialog.rows[-len(pairs) :], pairs, strict=True):
+        row.name.value, row.value.value = name, value
+
+
+def test_the_attributes_dialog_changes_them_in_one_undo_step() -> None:
+    """Opened with Ctrl+E, on the root too: a value changed, a row removed and one added."""
+    root, goals, _ = _tree()
+    goals.attributes = {"status": "draft", "cost": "12"}
+    window, page = _window(root)
+    _press_with(window, ["Control Left"], "E")
+    assert isinstance(window.node_dialog, AttributesDialog) and len(window.node_dialog.rows) == 1
+    assert not window.saving.can_reload()
+    _type(window.node_dialog, ("owner", "Jane Doe"))
+    _click_button(page.dialogs[0], "Save")
+    assert root.attributes == {"owner": "Jane Doe"} and page.dialogs == []
+    assert window.node_dialog is None and window.saving.can_reload() and not window.ctrl_held
+    assert page.tasks[-1].handler == cast(ft.KeyboardListener, window.keyboard).focus
+
+    dialog = _attributes_dialog(window, goals)
+    dialog.rows[0].value.value = "ready"
+    dialog.remove(dialog.rows[1])
+    _click_button(dialog.dialog, "Add")
+    _type(dialog, (" full name ", " John Smith "))
+    assert len(dialog.list.controls) == 2
+    _click_button(dialog.dialog, "Save")
+    assert goals.attributes == {"status": "ready", "full name": "John Smith"} and window.selected is goals
+    assert "Goals · status: ready · full name: John Smith" in _labels(window)
+    window.undo()
+    assert goals.attributes == {"status": "draft", "cost": "12"}
+    assert "Goals · status: draft · cost: 12" in _labels(window)
+
+
+def test_the_attributes_dialog_says_why_it_refuses() -> None:
+    """And stays open, until what it refused is changed."""
+    root, goals, _ = _tree()
+    goals.attributes = {"a": "1"}
+    window, page = _window(root)
+    dialog = _attributes_dialog(window, goals)
+    _click_button(dialog.dialog, "Add")
+    for typed, error in (
+        (("", "2"), "a name is needed"),
+        (("a", "2"), "this name is used twice"),
+        (("b\nc", "2"), "must be on one line"),
+    ):
+        _type(dialog, typed)
+        _click_button(dialog.dialog, "Save")
+        assert dialog.rows[1].name.error == error and page.updates[-1] == (dialog.list,)
+    _type(dialog, ("b", "2\n3"))
+    _click_button(dialog.dialog, "Save")
+    assert (dialog.rows[1].name.error, dialog.rows[1].value.error) == (None, "must be on one line")
+    assert goals.attributes == {"a": "1"} and len(page.dialogs) == 1
+    _type(dialog, ("", ""))
+    version = window.editor.version
+    _click_button(dialog.dialog, "Save")
+    assert goals.attributes == {"a": "1"} and page.dialogs == [] and window.editor.version == version
+
+
+def test_the_attributes_dialog_keeps_what_was_not_touched_and_cancel_changes_nothing() -> None:
+    """A file can hold a value with spaces around it or with line breaks."""
+    root, goals, _ = _tree()
+    goals.attributes = {" a ": " x\ny "}
+    window, page = _window(root)
+    dialog = _attributes_dialog(window, goals)
+    _click_button(dialog.dialog, "Add")
+    _type(dialog, ("b", ""))
+    _click_button(dialog.dialog, "Save")
+    assert goals.attributes == {" a ": " x\ny ", "b": ""}
+    dialog = _attributes_dialog(window, goals)
+    dialog.remove(dialog.rows[0])
+    _click_button(dialog.dialog, "Cancel")
+    assert len(goals.attributes) == 2 and page.dialogs == []
+
+
+def test_a_dialog_saved_on_a_node_removed_meanwhile_does_nothing() -> None:
+    """A sync can remove a task's node while the dialog is open."""
+    root, goals, _ = _tree()
+    window, page = _window(root)
+    dialog = _attributes_dialog(window, goals)
+    _type(dialog, ("a", "1"))
+    window.apply_sync(tasksync.SyncResult(removed=[goals]))
+    _click_button(dialog.dialog, "Save")
+    assert window.selected is root and not goals.attributes and page.dialogs == []
+
+
+def test_ctrl_h_hides_and_shows_attributes_without_changing_the_map(tmp_path: Path) -> None:
+    """Neither the file nor the undo history; the text field never holds the attributes."""
+    window, _, _ = _ink_window(tmp_path)
+    goals = window.mindmap.root.children[0]
+    window.editor.set_attributes(goals, {"status": "draft"})
+    window.redraw()
+    version, dirty, width = window.editor.version, window.saving.doc.dirty, window.rects[goals].width
+    assert "Goals · status: draft" in _labels(window)
+    window.start_editing(goals)
+    assert _editing(window).field.value == "Goals"
+    window.finish_editing(keep=True)
+    _press_with(window, ["Control Left"], "H")
+    assert "Goals" in _labels(window) and window.rects[goals].width < width
+    _press_with(window, ["Control Left"], "H")
+    assert "Goals · status: draft" in _labels(window) and window.rects[goals].width == width
+    assert (window.editor.version, window.saving.doc.dirty) == (version, dirty)
+
+
+def _coloured_window(tmp_path: Path) -> tuple[MapWindow, Node, Path]:
+    """A window on a map whose rules draw `status: blocked` red, with the node Foo."""
+    path = tmp_path / "map.ink"
+    header = "===== ink:meta\nkind: mindmap\ncolors:\n  status: {blocked: red}\n===== ink:body\n"
+    path.write_text(header + "- Project\n  - Foo\n    - Bar\n", encoding="utf-8")
+    doc, _ = open_document(path)
+    assert doc is not None
+    window = MapWindow(cast(ft.Page, _Page()), doc, THEME)
+    window.control()
+    window.redraw()
+    return window, window.mindmap.root.children[0], path
+
+
+def test_a_node_takes_the_colour_of_its_rule_at_once_and_loses_it_on_undo(tmp_path: Path) -> None:
+    """Not its child, and also while attributes are hidden."""
+    window, foo, _ = _coloured_window(tmp_path)
+    plain, red = THEME.levels[0].background, THEME.named["red"].background
+    assert _colour_of(window, foo) == plain
+    _type(_attributes_dialog(window, foo), ("status", "blocked"))
+    assert window.node_dialog is not None
+    _click_button(window.node_dialog.dialog, "Save")
+    assert _colour_of(window, foo) == THEME.selection.background
+    window.select(window.mindmap.root)
+    assert _colour_of(window, foo) == red and _colour_of(window, foo.children[0]) == THEME.levels[1].background
+    _press_with(window, ["Control Left"], "H")
+    assert _colour_of(window, foo) == red
+    window.undo()
+    window.select(window.mindmap.root)
+    assert _colour_of(window, foo) == plain
+
+
+def test_selection_done_and_urgent_come_before_a_rule(tmp_path: Path) -> None:
+    window, foo, _ = _coloured_window(tmp_path)
+    foo.attributes = {"status": "blocked"}
+    foo.task = Task()
+    window.drawing.urgent = {foo}
+    window.redraw()
+    assert _colour_of(window, foo) == THEME.urgent.background
+    foo.task = Task(done=True)
+    window.redraw()
+    assert _colour_of(window, foo) == THEME.task_done.background
+    window.select(foo)
+    assert _colour_of(window, foo) == THEME.selection.background
+
+
+def test_rules_changed_in_the_file_apply_when_it_is_read_again(tmp_path: Path) -> None:
+    window, foo, path = _coloured_window(tmp_path)
+    foo.attributes = {"status": "blocked"}
+    text = path.read_text(encoding="utf-8").replace("blocked: red", "blocked: green")
+    mindmap, _ = mapfile.read(text.replace("- Foo", "- Foo  {status: blocked}"))
+    assert mindmap is not None
+    window.show_map(mindmap)
+    assert _colour_of(window, mindmap.root.children[0]) == THEME.named["green"].background

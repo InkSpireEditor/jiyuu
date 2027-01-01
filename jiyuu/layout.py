@@ -23,7 +23,7 @@ Side = str
 #: ballot box with a check mark (U+2610, U+2611; both in the bundled DejaVu Sans font).
 CHECKBOX = "\u2610"
 CHECKBOX_DONE = "\u2611"
-#: What separates a task's text, due date and priority in its label: a middle dot, with a
+#: What separates a node's text, due date, priority and attributes in its label: a middle dot, with a
 #: space on each side.
 FIELD_SEPARATOR = " \u00b7 "
 
@@ -40,6 +40,8 @@ class LayoutSettings:
     vertical_gap: float = 12.0
     #: Horizontal gap between a parent's facing edge and its nearest child's edge.
     horizontal_gap: float = 48.0
+    #: Whether a node's attributes are part of its label, and so of its box.
+    show_attributes: bool = True
 
 
 @dataclass(frozen=True)
@@ -93,10 +95,20 @@ class Plane:
         return moved
 
 
-def node_label(node: Node) -> str:
+def node_label(node: Node, settings: LayoutSettings) -> str:
     """What is drawn in a node's box: its text, and if the node is a task, a checkbox before
-    the text and the task's due date and priority after it, each after a `FIELD_SEPARATOR`:
-    `☐ Foo · 2026-10-25 14:00 · H`."""
+    the text and the task's due date and priority after it, each after a `FIELD_SEPARATOR`.
+    The node's attributes come last in the same way, unless `settings` hides them:
+    `☐ Foo · 2026-10-25 14:00 · H · status: draft`."""
+    parts = [_task_label(node)]
+    if settings.show_attributes:
+        # A label is one line, and a value written as a JSON string can hold line breaks.
+        parts += [" ".join(f"{name}: {value}".splitlines()) for name, value in node.attributes.items()]
+    return FIELD_SEPARATOR.join(part for part in parts if part)
+
+
+def _task_label(node: Node) -> str:
+    """`node`'s label without its attributes."""
     if node.task is None:
         return node.text
     box = CHECKBOX_DONE if node.task.done else CHECKBOX
@@ -118,7 +130,7 @@ def checkbox_right(rect: Rect, measurer: Measurer, settings: LayoutSettings) -> 
 def node_box_size(node: Node, measurer: Measurer, settings: LayoutSettings) -> tuple[float, float]:
     """A node's own box size: its label's size (see `node_label`), plus padding on every
     side."""
-    width, height = measurer.size_of(node_label(node))
+    width, height = measurer.size_of(node_label(node, settings))
     return (width + 2 * settings.pad_x, height + 2 * settings.pad_y)
 
 

@@ -34,14 +34,20 @@ Keys that change the map, each acting on the selected node (see `jiyuu.editing`)
 - Ctrl+T opens a dialog making the node a task, or changing its due date and priority if
   it is one, or making it a plain node again (see `jiyuu.ui.dialogs.TaskDialog`);
 - Ctrl+D ticks a task done, or unticks it; clicking a task's checkbox does the same;
+- Ctrl+E opens a dialog changing the node's attributes (see
+  `jiyuu.ui.dialogs.AttributesDialog`);
 - Ctrl+Z undoes the latest change, folds included; Ctrl+Y and Ctrl+Shift+Z redo it.
+
+Ctrl+H hides the attributes of every node, or shows them again. This changes the window
+only: it is not saved in the map, and is not undone by Ctrl+Z.
 
 Every change, folds included, is saved to the map's file shortly after it is made (see
 `jiyuu.ui.saving`). The File menu above the map exports it to other formats (see
 `jiyuu.ui.export`). The map's tasks are synced with taskwarrior after each save and every
 minute (see `jiyuu.ui.tasks`); a task taskwarrior finds urgent is drawn in the theme's
-urgent colours. When the map's file is changed by something else while the window has no
-unsaved change, and no text field or task dialog is open, the file is read again without
+urgent colours. A node is drawn in another colour than its depth's when a rule in the map
+says so for one of its attributes (see `jiyuu.coloring`). When the map's file is changed by something else while the window has no
+unsaved change, and no text field, task dialog or attributes dialog is open, the file is read again without
 asking, and the node selected stays selected if it is still there.
 
 Nodes are drawn as shapes on canvases (see `jiyuu.ui.canvas`), which cannot receive a click
@@ -89,17 +95,18 @@ from typing import cast
 import flet as ft
 
 from .. import tasksync
+from ..coloring import COLORS_KEY, read_rules
 from ..document import Document
 from ..editing import Editor
 from ..layout import LayoutSettings, Plane, Rect, checkbox_right, layout, node_label
 from ..measure import DEFAULT_FONT_PATH, DEFAULT_FONT_SIZE, PillowMeasurer
-from ..model import MindMap, Node, Task, node_id, path_of, walk
+from ..model import MindMap, Node, node_id, path_of, walk
 from ..navigation import DOWN, HOME, LEFT, RIGHT, UP, Navigator, is_inside
 from ..taskwarrior import Taskwarrior
 from ..theme import Theme
 from ..view import View
 from .canvas import CORNER_RADIUS, FONT_FAMILY, DropTarget, MapDrawing, drop_target
-from .dialogs import TaskDialog
+from .dialogs import AttributesDialog, TaskDialog
 from .export import file_menu
 from .saving import Saving, window_title
 from .tasks import WindowSync
@@ -273,8 +280,9 @@ class MapWindow:
         #: The map's drawing surface. Its `left`, `top` and `scale` are the view.
         self.surface = ft.Stack(controls=[self.layer])
         self.drawing = MapDrawing(theme, self.settings)
-        #: The task dialog shown, if any.
-        self.task_dialog: TaskDialog | None = None
+        self.drawing.rules, _ = read_rules(mindmap.meta.get(COLORS_KEY))
+        #: The task dialog or attributes dialog shown, if any.
+        self.node_dialog: TaskDialog | AttributesDialog | None = None
         self.saving = Saving(
             page,
             doc,
@@ -282,7 +290,7 @@ class MapWindow:
             self.show_map,
             self.take_keyboard,
             on_saved=self._saved,
-            can_reload=lambda: self.text_edit is None and self.task_dialog is None,
+            can_reload=lambda: self.text_edit is None and self.node_dialog is None,
         )
         self.tasks = WindowSync(
             page,
@@ -470,6 +478,7 @@ class MapWindow:
         same = (node for node in walk(mindmap.root) if node_id(path_of(node, mindmap.root)) == selected_id)
         self.selected = next(same, mindmap.root) if selected_id is not None else mindmap.root
         self.drawing.urgent = set()
+        self.drawing.rules, _ = read_rules(mindmap.meta.get(COLORS_KEY))
         self.redraw()
         self.page.update(self.layer, self.surface)
         self._ask_unmatched()
@@ -554,9 +563,14 @@ class MapWindow:
         self.selected = selected
         self.saving.changed()
         self.tasks.changed()
+        self._show_layout(reveal)
+
+    def _show_layout(self, reveal: bool) -> None:
+        """Lays out and redraws the map, panned to the selected node if `reveal`, and sends
+        the drawing and the surface."""
         self.redraw()
         if reveal and self.window_size is not None:
-            self.view.reveal(self.rects[selected], *self.window_size, REVEAL_MARGIN)
+            self.view.reveal(self.rects[self.selected], *self.window_size, REVEAL_MARGIN)
             self.apply_view()
         self.page.update(self.layer, self.surface)
 
@@ -637,7 +651,7 @@ class MapWindow:
         ghost.width, ghost.height = size
         ghost.bgcolor = self.theme.selection.background
         text = cast(ft.Text, ghost.content)
-        text.value = node_label(node)
+        text.value = node_label(node, self.settings)
         text.style = ft.TextStyle(font_family=FONT_FAMILY, size=DEFAULT_FONT_SIZE, color=self.theme.selection.text)
         self.drag = Drag(node=node, size=size, pointer=(wx, wy))
         self._move_drag(wx, wy)
@@ -761,29 +775,53 @@ class MapWindow:
         no modifier key counted as held."""
         if node is self.mindmap.root:
             return None
-        dialog = self.task_dialog = TaskDialog(
+        dialog = self.node_dialog = TaskDialog(
             self.page,
             self.theme,
             text=node.text,
             task=node.task,
-            on_chosen=lambda task: self._set_task(node, task),
-            on_closed=self._task_dialog_closed,
+            on_chosen=lambda task: self._edit_node(node, lambda editor, _: editor.set_task(node, task)),
+            on_closed=self._node_dialog_closed,
             resolve_due=self.tasks.resolve_due,
             due_hint="YYYY-MM-DD, YYYY-MM-DDTHH:MM, or a date taskwarrior understands (tomorrow, friday)",
         )
         dialog.show()
         return dialog
 
-    def _task_dialog_closed(self) -> None:
+    def _ask_attributes(self, node: Node) -> AttributesDialog:
+        """Opens the attributes dialog on `node`, and returns it. Saving the dialog sets
+        `node`'s attributes (see `Editor.set_attributes`), and the keyboard comes back to the
+        window once it closes, with no modifier key counted as held."""
+        dialog = self.node_dialog = AttributesDialog(
+            self.page,
+            self.theme,
+            text=node.text,
+            attributes=node.attributes,
+            on_chosen=lambda chosen: self._edit_node(node, lambda editor, _: editor.set_attributes(node, chosen)),
+            on_closed=self._node_dialog_closed,
+        )
+        dialog.show()
+        return dialog
+
+    def _toggle_attributes(self) -> None:
+        """Hides the attributes of every node, or shows them again, and keeps the selected
+        node in the window."""
+        self.settings.show_attributes = not self.settings.show_attributes
+        self._show_layout(reveal=True)
+
+    def _node_dialog_closed(self) -> None:
         # Ctrl was held to open the dialog, and is let go while the dialog has the
         # keyboard, so the window never sees it released.
-        self.task_dialog = None
+        self.node_dialog = None
         self.held.clear()
         self.take_keyboard()
 
-    def _set_task(self, node: Node, task: Task | None) -> None:
-        self.selected = node
-        self.edit(lambda editor, selected: editor.set_task(selected, task))
+    def _edit_node(self, node: Node, command: Callable[[Editor, Node], Node]) -> None:
+        """Selects `node` and runs `command` on it (see `edit`), for a dialog opened on it. A
+        node a sync removed from the map while the dialog was open is left alone."""
+        if node is self.mindmap.root or node in set(walk(self.mindmap.root)):
+            self.selected = node
+            self.edit(command)
 
     @property
     def ctrl_held(self) -> bool:
@@ -854,17 +892,17 @@ class MapWindow:
                 self.edit(lambda editor, node: editor.set_side(node, towards_root))
             else:
                 self.edit(Editor.promote)
-        elif key == "Z":
-            if self.shift_held:
-                self.redo()
-            else:
-                self.undo()
-        elif key == "Y":
+        elif key == "Z" and not self.shift_held:
+            self.undo()
+        elif key in ("Y", "Z"):
             self.redo()
-        elif key == "T":
-            self.ask_task(self.selected)
         elif key == "D":
             self.edit(Editor.toggle_done)
+        elif key == "H":
+            self._toggle_attributes()
+        elif key in ("T", "E"):
+            ask = self.ask_task if key == "T" else self._ask_attributes
+            ask(self.selected)
 
     def _on_key_up(self, event: ft.KeyUpEvent) -> None:
         self.held.discard(_modifier(event.key) or "")
