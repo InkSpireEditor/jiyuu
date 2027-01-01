@@ -2846,19 +2846,24 @@ be delivered alone.
 
 ### Step 31: Attributes in the window
 
-- [ ] Status: `todo`
+- [x] Status: `done`
 - Depends on: 30.
 - The issue's "Editing" and "Window".
 - Shortcuts, both free today: Ctrl+E opens the attributes dialog, Ctrl+H hides or shows
   attributes in the whole window.
 - Tasks:
-  - [ ] `Editor.set_attributes`.
-  - [ ] `layout.node_label` and the width of a box, with attributes shown and hidden.
-  - [ ] The dialog in `ui/dialogs.py`; the two shortcuts; README.
+  - [x] `Editor.set_attributes`.
+  - [x] `layout.node_label` and the width of a box, with attributes shown and hidden.
+  - [x] The dialog in `ui/dialogs.py`; the two shortcuts; README.
 - Tests: the issue's "Editing"; the label and the width agree, shown and hidden; the dialog
   refuses an empty name, a repeated one and a line break; hiding changes neither the file nor
   the undo stack.
-- Done when: the three gates pass, and the user has tried the dialog in the window.
+- As built: what the dialog was opened with is kept exactly if it is not touched, and spaces
+  around anything typed are dropped. A line break in a value, which a file can hold, is drawn
+  as a space. The labels of the task dialog's fields, almost unreadable, got the text colour,
+  and the long hint on its due date went below the field, which it was drawn over.
+- Done when: the three gates pass, and the user has tried the dialog in the window. The
+  gates pass (637 tests, pylint 10.00, ty clean); the user has tried it.
 
 ### Step 32: Node colours chosen by attributes
 

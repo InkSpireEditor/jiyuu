@@ -66,6 +66,7 @@ format described in [`jiyuu/assets/themes/README.md`](jiyuu/assets/themes/README
 | Click a node | Select it |
 | Space | Fold or unfold the selected node |
 | Click the circle beside a node | Fold or unfold its branch; a folded branch's circle shows how many nodes it hides |
+| Ctrl+H | Hide the attributes of every node, or show them again; this is not saved in the map |
 | Escape | Select the root, and go back to 100% with it in the middle of the window |
 
 ### Editing
@@ -83,6 +84,7 @@ format described in [`jiyuu/assets/themes/README.md`](jiyuu/assets/themes/README
 | Ctrl + the arrow towards the root | Move the selected node up one level; on a node directly under the root, move it to the root's other side |
 | Ctrl+T | Make the selected node a task, with a due date and a priority, or change them; on a task, "Not a task" makes it a plain node again |
 | Ctrl+D, or a click on a task's checkbox | Tick the task done, or untick it |
+| Ctrl+E | Change the selected node's attributes: names and values of your choice, drawn after its text |
 | Ctrl+Z | Undo the latest change, folds included |
 | Ctrl+Y, Ctrl+Shift+Z | Redo |
 
@@ -97,7 +99,7 @@ saved to that copy. If the copy already exists, it may hold changes made the las
 name of a new file instead.
 
 If another program changes the file while the map is open, the window reads it again within
-about a second, if it has no unsaved change and no text or task dialog is open; the node
+about a second, if it has no unsaved change and no text, task or attributes dialog is open; the node
 selected stays selected. Otherwise a banner appears, and nothing more is saved until you
 choose to reload the file, dropping the window's unsaved changes, or to keep the window's
 version, writing it over the file.
@@ -216,7 +218,7 @@ quotes, a double quote or a backslash has a backslash before it. Changing an att
 text editor does not change the node's id. Braces that do not hold such a list, as in
 `Foo {bar}`, are part of the text, and a text that does end like one is written with a
 backslash, `- Foo \{a: b}`. A file from an earlier version in which a text ends this way is now
-read as having attributes. The window does not show attributes yet.
+read as having attributes.
 
 Each `nodes` line is keyed by an id computed from the node's text and the text of the nodes
 above it. Renaming or moving a node in a text editor changes its id, so the line of each node

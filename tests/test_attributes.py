@@ -228,3 +228,21 @@ def test_the_example_in_the_readme_works_without_flet(tmp_path: Path) -> None:
     done = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, capture_output=True, text=True, check=False)
     assert (done.returncode, done.stdout, done.stderr) == (0, "['Foo'] draft\n", "")
     assert "  - Foo  {status: draft}\n" in (tmp_path / "map.ink").read_text(encoding="utf-8")
+
+
+def test_setting_attributes_is_one_undo_step() -> None:
+    """On the root too, and nothing when they are the same; their order counts."""
+    goals = Node(text="Goals", attributes={"a": "1", "b": "2"})
+    root = Node(text="Project", children=[goals])
+    editor = Editor(root)
+    editor.set_attributes(goals, {"a": "1", "b": "2"})
+    assert editor.version == 0 and editor.undo() is None
+    given = {"b": "2", "a": "1"}
+    assert editor.set_attributes(goals, given) is goals
+    given["c"] = "3"
+    assert list(goals.attributes) == ["b", "a"]
+    editor.set_attributes(root, {"owner": "Jane Doe"})
+    assert editor.undo() is root and not root.attributes
+    assert editor.undo() is goals and list(goals.attributes) == ["a", "b"]
+    editor.redo()
+    assert list(goals.attributes) == ["b", "a"]

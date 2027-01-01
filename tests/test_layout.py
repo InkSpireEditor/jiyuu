@@ -209,18 +209,35 @@ def test_a_task_is_labelled_and_measured_with_its_checkbox() -> None:
     wider than its text's; a plain node's label is its text."""
     measurer, settings = FixedMeasurer(width_per_char=10, height=20), LayoutSettings()
     plain, pending, done = Node(text="Foo"), Node(text="Foo", task=Task()), Node(text="Foo", task=Task(done=True))
-    assert [node_label(n) for n in (plain, pending, done)] == ["Foo", f"{CHECKBOX} Foo", f"{CHECKBOX_DONE} Foo"]
-    assert node_label(Node(text="", task=Task())) == CHECKBOX
+    assert [node_label(n, SETTINGS) for n in (plain, pending, done)] == ["Foo", f"{CHECKBOX} Foo", f"{CHECKBOX_DONE} Foo"]
+    assert node_label(Node(text="", task=Task()), SETTINGS) == CHECKBOX
     assert node_box_size(pending, measurer, settings)[0] == node_box_size(plain, measurer, settings)[0] + 20
 
 
 def test_a_task_label_ends_with_its_due_date_and_priority() -> None:
-    assert node_label(Node(text="Foo", task=Task(due="2026-10-25", priority="H"))) == f"{CHECKBOX} Foo · 2026-10-25 · H"
-    assert node_label(Node(text="Foo", task=Task(done=True, due="2026-10-25T14:00"))) == f"{CHECKBOX_DONE} Foo · 2026-10-25 14:00"
-    assert node_label(Node(text="Foo", task=Task(priority="L"))) == f"{CHECKBOX} Foo · L"
-    assert node_label(Node(text="", task=Task(priority="L"))) == f"{CHECKBOX} · L"
+    assert node_label(Node(text="Foo", task=Task(due="2026-10-25", priority="H")), SETTINGS) == f"{CHECKBOX} Foo · 2026-10-25 · H"
+    assert node_label(Node(text="Foo", task=Task(done=True, due="2026-10-25T14:00")), SETTINGS) == f"{CHECKBOX_DONE} Foo · 2026-10-25 14:00"
+    assert node_label(Node(text="Foo", task=Task(priority="L")), SETTINGS) == f"{CHECKBOX} Foo · L"
+    assert node_label(Node(text="", task=Task(priority="L")), SETTINGS) == f"{CHECKBOX} · L"
 
 
 def test_the_checkbox_ends_one_checkbox_width_after_the_padding() -> None:
     measurer, settings = FixedMeasurer(width_per_char=10, height=20), LayoutSettings()
     assert checkbox_right(Rect(100, 0, 200, 36), measurer, settings) == 100 + settings.pad_x + 10
+
+
+def test_attributes_end_the_label_and_widen_the_box_unless_hidden() -> None:
+    """In order, after a task's fields, and on one line whatever a value holds."""
+    measurer = FixedMeasurer(width_per_char=10, height=20)
+    shown, hidden = LayoutSettings(), LayoutSettings(show_attributes=False)
+    plain = Node(text="Foo", attributes={"status": "draft", "cost": "12"})
+    task = Node(text="Foo", task=Task(priority="H"), attributes={"note": "one\ntwo"})
+    empty = Node(text="", attributes={"a": "b"})
+    nodes = (plain, task, empty)
+    assert [node_label(n, shown) for n in nodes] == ["Foo · status: draft · cost: 12", f"{CHECKBOX} Foo · H · note: one two", "a: b"]
+    assert [node_label(n, hidden) for n in nodes] == ["Foo", f"{CHECKBOX} Foo · H", ""]
+    for settings in (shown, hidden):
+        for node in nodes:
+            width = node_box_size(node, measurer, settings)[0]
+            assert width == 10 * len(node_label(node, settings)) + 2 * settings.pad_x
+            assert layout(Node(text="Project", children=[node]), measurer, settings)[0][node].width == width

@@ -1,5 +1,5 @@
 """Changing a map's tree: adding, deleting, renaming, moving, folding and re-siding nodes,
-making them tasks and ticking tasks done, with undo.
+making them tasks, ticking tasks done and setting attributes, with undo.
 
 An `Editor` holds one tree. Each of its commands takes the selected node, changes the tree
 in place, and returns the node to select afterwards. A command that would change nothing —
@@ -29,6 +29,7 @@ The links of tasks whose node was not found when the file was read
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .model import Node, Task, TaskLink, parent_of, walk
@@ -266,6 +267,15 @@ class Editor:
         if node.task is None:
             return node
         return self.set_task(node, replace(node.task, done=not node.task.done))
+
+    def set_attributes(self, node: Node, attributes: Mapping[str, str]) -> Node:
+        """Gives `node`, which can be the root, a copy of `attributes` instead of its own;
+        returns `node`. Does nothing if they are the same, in the same order."""
+        if list(node.attributes.items()) == list(attributes.items()):
+            return node
+        state = self._capture()
+        node.attributes = dict(attributes)
+        return self._record(state, node, node)
 
     def settle_unmatched(self, node: Node, delete: bool) -> Node:
         """Ends the wait on the tasks with no node in the map: with `delete`, a sync deletes

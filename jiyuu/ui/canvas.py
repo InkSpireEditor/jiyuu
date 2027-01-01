@@ -352,7 +352,7 @@ class MapDrawing:
         for shape in (box.fill, box.border):
             shape.x, shape.y, shape.width, shape.height = rect.x, rect.y, rect.width, rect.height
         box.text.x, box.text.y = rect.x + rect.width / 2, rect.y + rect.height / 2
-        box.text.value = node_label(node)
+        box.text.value = node_label(node, self.settings)
         box.border.paint = self._paints.urgent_border if self._is_urgent(node) else self._paints.border
         self._colour(node, self._colors_of(node, selected))
 
