@@ -11,8 +11,9 @@ be. `node_id` computes that key from a node's `path`: the sequence of `(text, oc
 pairs from the level below the root down to the node, where `occurrence` numbers same-text
 siblings under one parent starting at 1. Two nodes with the same text and the same position
 among same-text siblings get the same id on every read of the same tree; renaming or moving a
-node changes its id, which is fine, since an id computed this way is meant to be dropped
-harmlessly when it goes stale rather than kept in sync by hand.
+node changes its id, and those of the nodes under it. An id is therefore computed again each
+time the map is written, and a file holds the means to find a node whose id changed since
+(see `formats.mapfile`).
 
 `parse_node_path` reads a path back from the one-line, slash-separated spelling `jiyuu ink
 hash` takes it in (see its own docstring), for looking a node up by where it is rather than
@@ -81,7 +82,9 @@ class Node:
 
     text: str
     children: list[Node] = field(default_factory=list)
-    folded: bool = False
+    #: Whether the node's branch is hidden. `None` is a node that was never folded, for
+    #: which nothing is stored; one folded and unfolded since is `False`, which is stored.
+    folded: bool | None = None
     #: `"left"`, `"right"`, or `None`. Only meaningful on a node whose parent is the root;
     #: `None` there means its side is undecided, not that it has none.
     side: str | None = None
@@ -106,10 +109,13 @@ class MindMap:
     root: Node
     meta: dict[str, object] = field(default_factory=dict)
     other_sections: dict[str, str] = field(default_factory=dict)
-    #: Links to taskwarrior tasks whose node is no longer in the tree: deleted, or renamed
-    #: in a text editor so that its stored metadata no longer finds it. Kept until a sync
-    #: has deleted their taskwarrior tasks.
+    #: Links to taskwarrior tasks whose node was deleted. Kept until a sync has deleted
+    #: their taskwarrior tasks.
     orphan_tasks: list[TaskLink] = field(default_factory=list)
+    #: Links to taskwarrior tasks whose node was not found when the file was read: its line
+    #: was removed in a text editor, or changed so much that nothing tells it is the same
+    #: one. A sync leaves these tasks alone until the user says what to do with them.
+    unmatched_tasks: list[TaskLink] = field(default_factory=list)
     #: The text `meta` was read from, if any, so that its comments and layout are kept
     #: when it is saved with the same values.
     header: str | None = None

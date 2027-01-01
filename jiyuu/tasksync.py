@@ -16,6 +16,8 @@ record:
   tasks of other task nodes in that branch are deleted in taskwarrior too.
 - A node that is no longer a task, and a link whose node is gone from the map
   (`MindMap.orphan_tasks`), have their task deleted in taskwarrior, and the link dropped.
+- A link whose node was not found when the file was read (`MindMap.unmatched_tasks`) is left
+  alone, and so is its task.
 
 Every task gets as its `project` the map's file name without its suffix, followed by the
 texts of the nodes above the task, the root's left out, joined with dots (`task_project`):
@@ -44,12 +46,14 @@ does all three in turn.
 A task created by a sync gets a uuid derived from the map's path and the node's id
 (`uuid.uuid5`), rather than a random one. If the map could not be saved after a sync, the
 node is still unlinked at the next sync, which then updates the same task instead of
-creating a second one.
+creating a second one. A uuid another link of the map already has is not given again: a new
+node can have the id that a synced one had before it was renamed.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,6 +104,8 @@ class Snapshot:
 
     tasks: tuple[TaskState, ...]
     orphans: tuple[TaskLink, ...]
+    #: The links of the tasks a sync leaves alone (`MindMap.unmatched_tasks`).
+    unmatched: tuple[TaskLink, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -159,12 +165,28 @@ def snapshot(mindmap: MindMap) -> Snapshot:
             visit(child, (*above, node))
 
     visit(mindmap.root, ())
-    return Snapshot(tuple(states), tuple(mindmap.orphan_tasks))
+    return Snapshot(tuple(states), tuple(mindmap.orphan_tasks), tuple(mindmap.unmatched_tasks))
 
 
-def new_uuid(map_path: Path, key: str) -> str:
-    """The uuid a task created for the node with id `key`, in the map at `map_path`, gets."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{map_path.as_uri()}#{key}"))
+def new_uuid(map_path: Path, key: str, taken: Collection[str] = ()) -> str:
+    """The uuid a task created for the node with id `key`, in the map at `map_path`, gets:
+    the first of those derived from the two that is not in `taken`."""
+    name = f"{map_path.as_uri()}#{key}"
+    candidate, number = str(uuid.uuid5(uuid.NAMESPACE_URL, name)), 1
+    while candidate in taken:
+        number += 1
+        candidate = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{name}#{number}"))
+    return candidate
+
+
+def _task_uuids(snap: Snapshot, map_path: Path) -> dict[Node, str]:
+    """The uuid of the task of each node in `snap`: its link's, or a new one."""
+    links = [*(state.link for state in snap.tasks), *snap.orphans, *snap.unmatched]
+    taken = {link.uuid for link in links if link is not None}
+    return {
+        state.node: state.link.uuid if state.link is not None else new_uuid(map_path, state.key, taken)
+        for state in snap.tasks
+    }
 
 
 def _importable(stored: dict) -> dict:
@@ -320,10 +342,7 @@ def run_sync(snap: Snapshot, taskwarrior: Taskwarrior, map_path: Path, map_time:
     at `map_time` (an aware `datetime`), with taskwarrior; returns what to change in the map.
     Changes nothing in the map itself. Raises `TaskwarriorError` if a `task` command fails.
     """
-    uuids = {
-        state.node: state.link.uuid if state.link is not None else new_uuid(map_path, state.key)
-        for state in snap.tasks
-    }
+    uuids = _task_uuids(snap, map_path)
     exported = {
         task["uuid"]: task for task in taskwarrior.export([*uuids.values(), *(link.uuid for link in snap.orphans)])
     }

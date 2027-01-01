@@ -3,10 +3,11 @@ metadata in `ink:nodes`.
 
     ===== ink:meta
     kind: mindmap
+    markers: true
     ===== ink:body
     - Project
-      - Goals
-      - Risks
+      - Goals ^7be4
+      - Risks ^32a2
     ===== ink:nodes
     "7be48fc73f0ebe9c": {side: "right"}
     "32a21dfedf2cf99c": {side: "left", folded: "true"}
@@ -18,7 +19,8 @@ node that has anything to record, keyed by the node's id (`model.node_id` of its
 - `side`: `"left"` or `"right"`, on a child of the root only. It is written for every child
   of the root whose side is decided, so reopening a file never depends on the layout
   deciding the sides again.
-- `folded`: `"true"` on a folded node. An unfolded node has no `folded` key at all.
+- `folded`: `"true"` on a folded node, `"false"` on one that was folded and no longer is. A
+  node that was never folded has no `folded` key.
 
 A node that is a task and has been synced with taskwarrior (https://taskwarrior.org) has
 seven more keys, which record that sync (`model.TaskLink`):
@@ -36,17 +38,22 @@ seven more keys, which record that sync (`model.TaskLink`):
 
 Any other key in an entry is kept on the node (`Node.extra`) and written back with it.
 
-An entry whose key matches no node — the node was renamed or moved in a text editor since
-the file was written — is not applied, and is not written again: the node it described
-gets the defaults (unfolded, side decided by the layout). Nothing in the tree depends on
-`ink:nodes`, so losing an entry this way never loses node text.
+A node's id changes when it, or a node above it, is renamed or moved in a text editor. Each
+node that has an entry therefore has a marker on its line, the start of its id when the file
+was written (`^7be4`), which still leads to its entry (`ink.match_markers`). The ids and the
+markers are computed again at each save. Files written before markers were added have no
+`markers: true` in `ink:meta`; an entry is then found by the node's id alone, and the markers
+are added at the next save. A file whose header says `markers: false` is saved without any.
 
-A task entry is the exception, since dropping it would lose which taskwarrior task the node
-was synced with. It is attached to the first task in the body that has no entry of its own
-and the same text as the entry's `text` — a task moved by hand keeps its text. If there is
-none, it is kept in `MindMap.orphan_tasks`, reported as a problem, and written back keyed by
-its uuid, which no node id can equal (an id has 16 characters, a uuid 36). An entry keyed by
-its uuid is how a task whose node was deleted is written, and is not reported.
+An entry that belongs to no node is dropped, unless it is a task's, since dropping that
+would lose which taskwarrior task a node was synced with. It is attached to the first task in
+the body that has no entry of its own and the same text as the entry's `text`. If there is
+none, it is kept under the task's uuid, which no node id can equal (an id has 16 characters,
+a uuid 36):
+
+- in `MindMap.unmatched_tasks`, with `unmatched: "true"`, and reported as a problem;
+- in `MindMap.orphan_tasks`, without it, if it was under its uuid already: that is how the
+  task of a node deleted in the window is written.
 
 Every key and value in `ink:nodes` is written quoted, and read back with
 `yaml.BaseLoader`, which reads every scalar as a string whether quoted or not. Some ids are
@@ -57,16 +64,23 @@ read such a key unquoted as an integer, which would then match no node.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Collection
 from pathlib import Path
 
 from ..model import MindMap, Node, Task, TaskLink, node_id, path_of, walk
 from . import body, ink
-from .ink import KIND, KIND_KEY, WARNING, Problem
+from .ink import KIND, KIND_KEY, MARKERS_KEY, WARNING, Problem
 
 #: The `kind` of a task entry in `ink:nodes`.
 TASK_KIND = "task"
 #: The keys of a task entry, in the order they are written.
 TASK_KEYS = ("kind", "uuid", "synced", "text", "status", "due", "priority")
+#: The key, `"true"`, of a task entry whose node was not found and that waits for the user.
+UNMATCHED_KEY = "unmatched"
+
+#: The line that turns markers on, in a header that cannot be read as YAML.
+_MARKERS_LINE = re.compile(rf"^{MARKERS_KEY}:[ \t]*true[ \t]*\r?$", re.MULTILINE)
 
 
 def _fence_line_number(text: str, name: str) -> int:
@@ -146,65 +160,110 @@ def task_link_fields(link: TaskLink) -> dict[str, str]:
     return fields
 
 
-def apply_nodes_section(root: Node, entries: dict[str, dict[str, str]]) -> tuple[list[TaskLink], list[Problem]]:
-    """Sets every node under `root` from its entry in `entries`, or to the defaults if it
-    has none; returns the task links whose node was not found, and a problem for each one
-    keyed by a node id rather than by its uuid.
+def _apply_entry(node: Node, key: str | None, fields: dict[str, str], first_level: bool) -> list[Problem]:
+    """Sets `node` from `fields`, its entry, which is under `key`; or to the defaults, from
+    no fields, if it has none. `first_level` says whether it is a child of the root, the only
+    nodes that have a side."""
+    side = fields.get("side")
+    node.side = side if first_level and side in ("left", "right") else None
+    node.folded = {"true": True, "false": False}.get(fields.get("folded", ""))
+    node.task_link = read_task_link(fields)
+    task_keys = (*TASK_KEYS, UNMATCHED_KEY) if fields.get("kind") == TASK_KIND else ()
+    node.extra = {name: value for name, value in fields.items() if name not in ("side", "folded", *task_keys)}
+    if task_keys and node.task_link is None:
+        return [Problem(1, WARNING, f"the task entry {key!r} has no uuid or no synced; ignored")]
+    return []
 
+
+def apply_nodes_section(
+    root: Node, entries: dict[str, dict[str, str]], found: Collection[tuple[Node, str | None]]
+) -> tuple[list[TaskLink], list[TaskLink], list[Problem]]:
+    """Sets every node under `root` from its entry in `entries`, or to the defaults if it
+    has none. `found` holds each of those nodes with the key of its entry, or `None`.
+
+    Returns the task links that belong to no node: those of deleted nodes, then those whose
+    node was not found (see the module's docstring), with a problem for each of the second.
     A `side` other than `"left"` or `"right"` is read as undecided, as if it were absent. A
     task entry with no `uuid` or no `synced` is reported, and its keys are dropped.
     """
     problems: list[Problem] = []
-    applied: set[str] = set()
-    for node in walk(root):
-        key = node_id(path_of(node, root))
-        fields = entries.get(key, {})
-        if key in entries:
-            applied.add(key)
-        side = fields.get("side")
-        node.side = side if side in ("left", "right") else None
-        node.folded = fields.get("folded") == "true"
-        node.task_link = read_task_link(fields)
-        task_keys = TASK_KEYS if fields.get("kind") == TASK_KIND else ()
-        if task_keys and node.task_link is None:
-            problems.append(Problem(1, WARNING, f"the task entry {key!r} has no uuid or no synced; ignored"))
-        node.extra = {
-            name: value for name, value in fields.items() if name not in ("side", "folded", *task_keys)
-        }
+    first_level = set(root.children)
+    for node, key in found:
+        problems += _apply_entry(node, key, entries[key] if key is not None else {}, node in first_level)
 
     orphans: list[TaskLink] = []
+    unmatched: list[TaskLink] = []
+    applied = {key for _, key in found}
     for key, fields in entries.items():
         link = read_task_link(fields) if key not in applied else None
         if link is None:
             continue
-        unlinked = (n for n in walk(root) if n.task is not None and n.task_link is None and n.text == link.text)
+        unlinked = (n for n, _ in found if n.task is not None and n.task_link is None and n.text == link.text)
         node = next(unlinked, None)
         if node is not None:
             node.task_link = link
-            continue
-        orphans.append(link)
-        if key != link.uuid:
+        elif key == link.uuid and fields.get(UNMATCHED_KEY) != "true":
+            orphans.append(link)
+        else:
+            unmatched.append(link)
             problems.append(Problem(1, WARNING, f"the task entry for {link.text!r} matches no task in the body"))
-    return orphans, problems
+    return orphans, unmatched, problems
 
 
-def build_nodes_section(root: Node, orphan_tasks: list[TaskLink] | None = None) -> dict[str, dict[str, str]]:
-    """The `ink:nodes` entries for every node under `root` that has anything to record, in
-    body order, keyed by node id; then one for each of `orphan_tasks`, keyed by its uuid."""
-    entries: dict[str, dict[str, str]] = {}
+def _node_entries(root: Node) -> dict[Node, tuple[str, dict[str, str]]]:
+    """The id and the entry of every node under `root` that has anything to record, in body
+    order."""
+    entries: dict[Node, tuple[str, dict[str, str]]] = {}
     for node in walk(root):
         fields = dict(node.extra)
         if node in root.children and node.side is not None:
             fields["side"] = node.side
-        if node.folded:
-            fields["folded"] = "true"
+        if node.folded is not None:
+            fields["folded"] = "true" if node.folded else "false"
         if node.task_link is not None:
             fields.update(task_link_fields(node.task_link))
         if fields:
-            entries[node_id(path_of(node, root))] = fields
-    for link in orphan_tasks or []:
-        entries[link.uuid] = task_link_fields(link)
+            entries[node] = (node_id(path_of(node, root)), fields)
     return entries
+
+
+def build_nodes_section(
+    root: Node, orphan_tasks: Collection[TaskLink] = (), unmatched_tasks: Collection[TaskLink] = ()
+) -> dict[str, dict[str, str]]:
+    """The `ink:nodes` entries for every node under `root` that has anything to record, in
+    body order, keyed by node id; then one for each of `orphan_tasks` and `unmatched_tasks`,
+    keyed by its uuid."""
+    return _with_task_entries(_node_entries(root), orphan_tasks, unmatched_tasks)
+
+
+def _with_task_entries(
+    node_entries: dict[Node, tuple[str, dict[str, str]]],
+    orphan_tasks: Collection[TaskLink],
+    unmatched_tasks: Collection[TaskLink],
+) -> dict[str, dict[str, str]]:
+    """The entries of `node_entries` by id, then those of the task links with no node."""
+    entries = dict(node_entries.values())
+    for link in orphan_tasks:
+        entries[link.uuid] = task_link_fields(link)
+    for link in unmatched_tasks:
+        entries[link.uuid] = {**task_link_fields(link), UNMATCHED_KEY: "true"}
+    return entries
+
+
+def _find_entries(
+    root: Node, marked: ink.MarkedBody, entries: Collection[str]
+) -> tuple[list[tuple[Node, str | None]], list[Problem]]:
+    """Every node under `root`, read from `marked`, with the key of its entry or `None`, and
+    a problem for each marker that leads to none, numbered by line within the body."""
+    # Each node is one line of the body, in the order `walk` visits them; blank lines are none.
+    numbers = [n for n, line in enumerate(ink.split_lines(marked.text), start=1) if line.strip()]
+    nodes = list(walk(root))
+    items = [
+        ink.MarkedItem(node_id(path_of(node, root)), number, marked.markers.get(number))
+        for node, number in zip(nodes, numbers[1:], strict=True)
+    ]
+    matches = ink.match_markers(items, entries)
+    return list(zip(nodes, matches.keys)), matches.problems
 
 
 def _kind_problems(text: str, document: ink.Document) -> list[Problem]:
@@ -215,7 +274,8 @@ def _kind_problems(text: str, document: ink.Document) -> list[Problem]:
 
 
 def _marked_as_map(meta: dict[str, object], header: str | None) -> dict[str, object]:
-    """A copy of `meta` with `kind: mindmap` added if it has no `kind`.
+    """A copy of `meta` with `kind: mindmap` added if it has no `kind`, and `markers: true`
+    if it does not say whether the file has markers.
 
     Nothing is added when `header`, the text `meta` was read from, holds something but no
     key could be read from it, because of a typing mistake for example. `meta` then stays
@@ -224,41 +284,85 @@ def _marked_as_map(meta: dict[str, object], header: str | None) -> dict[str, obj
     marked = dict(meta)
     if marked or not (header or "").strip():
         marked.setdefault(KIND_KEY, KIND)
+        marked.setdefault(MARKERS_KEY, True)
     return marked
+
+
+def _uses_markers(meta: dict[str, object], header: str | None) -> bool:
+    """Whether the body written with `meta`, read from the text `header`, has markers.
+
+    A header with a typing mistake in it gives no `meta` at all. Its text is then searched
+    for the line that turns markers on: the markers would otherwise be read as part of the
+    nodes' texts, and saved so.
+    """
+    if meta:
+        return ink.has_markers(meta)
+    return _MARKERS_LINE.search(header or "") is not None
+
+
+def _at(problems: list[Problem], offset: int) -> list[Problem]:
+    """`problems`, numbered by line within a section, numbered by line in the file, where
+    the section's fence is on line `offset`."""
+    return [Problem(p.line + offset, p.level, p.message) for p in problems]
+
+
+def _position(problem: Problem) -> tuple[int, str]:
+    """What problems are sorted by: their line, then their level."""
+    return problem.line, problem.level
+
+
+def _read_body(document: ink.Document) -> tuple[tuple[Node, ink.MarkedBody] | None, list[Problem]]:
+    """The tree in `document`'s body, with the body and the markers it was read from, and
+    every problem found, numbered by line within the body. `None` instead of the tree when
+    there is none, or when there is text after a marker."""
+    has_markers = _uses_markers(document.metadata, document.header)
+    marked = ink.MarkedBody(document.body)
+    if has_markers:
+        without, problems = ink.read_markers(document.body)
+        if without is None:
+            return None, problems
+        marked = without
+    root, problems = body.read(marked.text, quoted=has_markers)
+    return (root, marked) if root is not None else None, problems
 
 
 def read(text: str) -> tuple[MindMap | None, list[Problem]]:
     """The map in `.ink` file `text`, and every problem found reading it.
 
     The tree comes from the body, with each node's folding, side, task link and other
-    fields from `ink:nodes`, and the task links whose node was not found in
-    `MindMap.orphan_tasks`. `meta` becomes `MindMap.meta`, with `kind: mindmap` added if
-    missing (unless the section holds something that cannot be read), its text becomes
-    `MindMap.header`, and every section other than `body` and `nodes` is kept as text, to be
-    written back as it was. Problems with the sections, the body and `ink:nodes` are numbered
-    by line in the whole file, in line order. The map is `None` only when the body holds no tree.
+    fields from `ink:nodes`. The task links that belong to no node are in
+    `MindMap.orphan_tasks` and `MindMap.unmatched_tasks`. `meta` becomes `MindMap.meta`, with
+    `kind: mindmap` and `markers: true` added if missing (unless the section holds something
+    that cannot be read), its text becomes `MindMap.header`, and every section other than
+    `body` and `nodes` is kept as text, to be written back as it was. Problems with the
+    sections, the body and `ink:nodes` are numbered by line in the whole file, in line order.
+
+    The map is `None` when the body holds no tree, and when there is text after a marker: read
+    anyway, the marker would become part of the node's text, and its entry would be lost.
     """
     document = ink.parse(text)
-    root, body_problems = body.read(document.body)
-    body_offset = 0 if document.body == text else _fence_line_number(text, ink.SECTION_BODY)
     problems = ink.check(text) + _kind_problems(text, document)
-    problems += [Problem(p.line + body_offset, p.level, p.message) for p in body_problems]
+    body_offset = 0 if document.body == text else _fence_line_number(text, ink.SECTION_BODY)
+    tree, found = _read_body(document)
+    # `ink.check` has reported text after a marker too, unless the header could not be read.
+    problems += [problem for problem in _at(found, body_offset) if problem not in problems]
+    if tree is None:
+        return None, sorted(problems, key=_position)
 
-    orphans: list[TaskLink] = []
-    if root is not None:
-        entries, nodes_problems = read_nodes_section(document.sections.get(ink.SECTION_NODES, ""))
-        orphans, apply_problems = apply_nodes_section(root, entries)
-        nodes_offset = _fence_line_number(text, ink.SECTION_NODES)
-        problems += [Problem(p.line + nodes_offset, p.level, p.message) for p in nodes_problems + apply_problems]
-
-    problems.sort(key=lambda problem: (problem.line, problem.level))
-    if root is None:
-        return None, problems
-    meta = _marked_as_map(document.metadata, document.header)
-    other = {name: section for name, section in document.sections.items() if name != ink.SECTION_NODES}
+    root, marked = tree
+    entries, nodes_problems = read_nodes_section(document.sections.get(ink.SECTION_NODES, ""))
+    matched, match_problems = _find_entries(root, marked, entries)
+    orphans, unmatched, apply_problems = apply_nodes_section(root, entries, matched)
+    problems += _at(match_problems, body_offset)
+    problems += _at(nodes_problems + apply_problems, _fence_line_number(text, ink.SECTION_NODES))
     return MindMap(
-        root=root, meta=meta, header=document.header, other_sections=other, orphan_tasks=orphans
-    ), problems
+        root=root,
+        meta=_marked_as_map(document.metadata, document.header),
+        header=document.header,
+        other_sections={name: section for name, section in document.sections.items() if name != ink.SECTION_NODES},
+        orphan_tasks=orphans,
+        unmatched_tasks=unmatched,
+    ), sorted(problems, key=_position)
 
 
 def load(path: Path) -> tuple[MindMap | None, list[Problem]]:
@@ -268,12 +372,18 @@ def load(path: Path) -> tuple[MindMap | None, list[Problem]]:
 
 
 def dump(mindmap: MindMap) -> str:
-    """`mindmap` as the text of an `.ink` file: `meta` (with `kind: mindmap` added if
-    missing, and in the text it was read from if its values are the same), the tree as the
-    body, every other section it was read with, and last `ink:nodes`, left out when no node has anything to record."""
+    """`mindmap` as the text of an `.ink` file: `meta` (with `kind: mindmap` and `markers:
+    true` added if missing, and in the text it was read from if its values are the same), the
+    tree as the body, with a marker on the line of each node that has an entry, every other
+    section it was read with, and last `ink:nodes`, left out when there is nothing to record."""
     meta = _marked_as_map(mindmap.meta, mindmap.header)
+    node_entries = _node_entries(mindmap.root)
+    entries = _with_task_entries(node_entries, mindmap.orphan_tasks, mindmap.unmatched_tasks)
+    markers: dict[Node, str] | None = None
+    if _uses_markers(meta, mindmap.header):
+        by_key = ink.make_markers(entries)
+        markers = {node: by_key[key] for node, (key, _) in node_entries.items()}
     sections = dict(mindmap.other_sections)
-    nodes_text = render_nodes_section(build_nodes_section(mindmap.root, mindmap.orphan_tasks))
-    if nodes_text:
-        sections[ink.SECTION_NODES] = nodes_text
-    return ink.render(meta, body.write(mindmap.root), sections, header=mindmap.header)
+    if entries:
+        sections[ink.SECTION_NODES] = render_nodes_section(entries)
+    return ink.render(meta, body.write(mindmap.root, markers), sections, header=mindmap.header)

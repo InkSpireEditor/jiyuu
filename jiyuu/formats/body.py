@@ -39,14 +39,22 @@ Two escapes keep any text readable back as it was written:
 - On a task's line, words at the end of the text that start with `due:` or `priority:`
   would read as fields; each is written with a backslash before its colon
   (`- [ ] Foo due\\:soon`), and reading removes it.
+
+In a file with markers (see inkfile's `docs/ink_format.md`,
+https://github.com/InkSpireEditor/inkfile), a node that has metadata stored under its id has
+the start of that id at the end of its line, after a task's fields: `- [ ] Foo  due:2026-10-25
+^262f`. A text with a word that looks like a marker is then written in double quotes,
+`- "Foo ^7be4"`, before the two escapes above are applied. `write` adds the markers it is
+given; `read` takes a body they have already been taken out of.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import date, datetime
 
-from .ink import ERROR, WARNING, Problem, split_lines
+from .ink import ERROR, WARNING, Problem, add_marker, quote_text, split_lines, unquote_text
 from ..model import PRIORITIES, Node, Task
 
 #: What one level of depth is indented by.
@@ -189,8 +197,9 @@ def _read_node(content: str, number: int, is_root: bool, problems: list[Problem]
     return Node(text=text, task=task)
 
 
-def read(text: str) -> tuple[Node | None, list[Problem]]:
-    """The tree in body `text`, and every problem found reading it.
+def read(text: str, quoted: bool = False) -> tuple[Node | None, list[Problem]]:
+    """The tree in body `text`, and every problem found reading it. `quoted` says that texts
+    that look like they hold a marker are in double quotes, as in a file with markers.
 
     Problems are numbered by line within `text`, from 1. Returns `None` for the tree only
     when `text` has no non-blank line at all.
@@ -200,7 +209,6 @@ def read(text: str) -> tuple[Node | None, list[Problem]]:
         return None, [Problem(1, ERROR, "the body is empty: there is no root node")]
 
     problems: list[Problem] = []
-    root: Node | None = None
     open_nodes: list[tuple[int, Node]] = []  # (indentation, node), root first
     indent_kinds: set[str] = set()  # which of " " and "\t" the indentation has used so far
 
@@ -212,11 +220,12 @@ def read(text: str) -> tuple[Node | None, list[Problem]]:
             problems.append(Problem(number, WARNING, "tabs and spaces are mixed in the indentation"))
         indent_kinds |= set(indentation)
         depth = len(indentation)
-        node = _read_node(content, number, root is None, problems)
+        node = _read_node(content, number, not open_nodes, problems)
+        if quoted:
+            node.text = unquote_text(node.text)
 
-        if root is None:
-            root = node
-            open_nodes = [(depth, node)]
+        if not open_nodes:
+            open_nodes.append((depth, node))
             continue
 
         while len(open_nodes) > 1 and depth <= open_nodes[-1][0]:
@@ -237,20 +246,21 @@ def read(text: str) -> tuple[Node | None, list[Problem]]:
         parent.children.append(node)
         open_nodes.append((depth, node))
 
-    return root, problems
+    return open_nodes[0][1], problems
 
 
-def line_content(node: Node, is_root: bool = False) -> str:
-    """What `write` puts after a node's marker: its text, with its task's checkbox and
-    fields if it is a task, escaped so that `read` gives the same text and task back. The
-    root is written without a task, since it cannot be one."""
+def line_content(node: Node, is_root: bool = False, quoted: bool = False) -> str:
+    """What `write` puts after a node's bullet: its text, with its task's checkbox and
+    fields if it is a task, escaped so that `read`, given the same `quoted`, gives the same
+    text and task back. The root is written without a task, since it cannot be one."""
     task = None if is_root else node.task
+    text = quote_text(node.text) if quoted else node.text
     if task is None:
-        escape = node.text.startswith(ESCAPE) or _split_checkbox(node.text)[0] is not None
-        return ESCAPE + node.text if escape else node.text
+        escape = text.startswith(ESCAPE) or _split_checkbox(text)[0] is not None
+        return ESCAPE + text if escape else text
     content = CHECKBOX_DONE if task.done else CHECKBOX
-    if node.text:
-        content += " " + _escape_task_text(node.text)
+    if text:
+        content += " " + _escape_task_text(text)
     values = {"due": task.due, "priority": task.priority}
     fields = [f"{name}:{values[name]}" for name in FIELDS if values[name]]
     if fields:
@@ -258,14 +268,20 @@ def line_content(node: Node, is_root: bool = False) -> str:
     return content
 
 
-def write(root: Node) -> str:
+def write(root: Node, markers: Mapping[Node, str] | None = None) -> str:
     """The tree under `root`, root included, as body text: one line per node, `\\n` line
     endings, a final newline. Folded nodes' children are written too: folding hides a
-    branch from view, it does not remove it from the map."""
+    branch from view, it does not remove it from the map.
+
+    `markers` holds the marker of each node that has one. Without it, the body is that of a
+    file without markers, where no text needs quotes."""
     lines: list[str] = []
 
     def emit(node: Node, depth: int) -> None:
-        lines.append(f"{INDENT * depth}{MARKER}{line_content(node, depth == 0)}\n")
+        line = f"{INDENT * depth}{MARKER}{line_content(node, depth == 0, quoted=markers is not None)}"
+        if markers is not None and node in markers:
+            line = add_marker(line, markers[node])
+        lines.append(line + "\n")
         for child in node.children:
             emit(child, depth + 1)
 

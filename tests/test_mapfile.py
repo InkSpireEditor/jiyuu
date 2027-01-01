@@ -14,11 +14,16 @@ DATA = Path(__file__).parent / "data"
 INK_FIXTURES = DATA / "ink"
 
 
+#: The fixtures in the form `dump` writes, each the same map as the one without `marked-`,
+#: which has no markers.
+MARKED = ["marked-worked-example.ink", "marked-unknown-section.ink", "marked-folded.ink", "marked-tasks.ink"]
+
+
 def _fixture(name: str) -> str:
     return (INK_FIXTURES / name).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["worked-example.ink", "unknown-section.ink", "folded.ink", "tasks.ink"])
+@pytest.mark.parametrize("name", MARKED)
 def test_read_then_dump_reproduces_the_file_byte_for_byte(name: str) -> None:
     """Every fixture that is already in the form `dump` writes comes back unchanged,
     including a section jiyuu does not know."""
@@ -44,26 +49,27 @@ def test_read_applies_sides_and_folding() -> None:
     assert mindmap is not None and problems == []
     goals, risks = mindmap.root.children
     assert (goals.side, goals.folded) == ("right", True)
-    assert (risks.side, risks.folded) == ("left", False)
-    assert goals.children[0].folded is False
+    assert (risks.side, risks.folded) == ("left", None)
+    assert goals.children[0].folded is None
     assert mindmap.other_sections == {}
 
 
 def test_read_keeps_meta_and_adds_the_kind_where_missing() -> None:
-    """`meta` keys are kept in order; `kind: mindmap` is added after them if absent."""
+    """`meta` keys are kept in order; `kind: mindmap` and `markers: true` are added after
+    them if absent."""
     mindmap, problems = mapfile.read("===== ink:meta\ntitle: Project\n===== ink:body\n- Project\n")
     assert mindmap is not None and problems == []
-    assert list(mindmap.meta.items()) == [("title", "Project"), ("kind", "mindmap")]
+    assert list(mindmap.meta.items()) == [("title", "Project"), ("kind", "mindmap"), ("markers", True)]
 
 
 def test_an_entry_matching_no_node_is_dropped_on_the_next_dump() -> None:
-    """A node renamed in a text editor loses its entry: the old entry matches nothing, so
-    the node gets defaults and the entry is not written again."""
+    """A node renamed in a text editor, in a file without markers, loses its entry: the old
+    entry matches nothing, so the node gets defaults and the entry is not written again."""
     text = _fixture("folded.ink").replace("  - Goals\n", "  - Aims\n")
     mindmap, problems = mapfile.read(text)
     assert mindmap is not None and problems == []
     aims = mindmap.root.children[0]
-    assert (aims.side, aims.folded) == (None, False)
+    assert (aims.side, aims.folded) == (None, None)
     assert node_id([["Goals", 1]]) not in mapfile.dump(mindmap)
 
 
@@ -118,7 +124,7 @@ def test_an_unknown_side_reads_as_undecided() -> None:
 def test_a_map_with_nothing_to_record_has_no_nodes_section() -> None:
     """With no side decided and nothing folded, `dump` writes no `ink:nodes` at all."""
     text = mapfile.dump(MindMap(root=Node(text="Project", children=[Node(text="Goals")])))
-    assert text == "===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n  - Goals\n"
+    assert text == "===== ink:meta\nkind: mindmap\nmarkers: true\n===== ink:body\n- Project\n  - Goals\n"
 
 
 def test_prose_with_no_fences_opens_as_a_one_node_map_with_a_warning() -> None:
@@ -194,7 +200,7 @@ def test_dump_reads_back_as_the_same_tree_and_metadata() -> None:
     mindmap, problems = mapfile.read(mapfile.dump(MindMap(root=root)))
     assert mindmap is not None and problems == []
     first, second = mindmap.root.children
-    assert (first.side, first.folded, second.side, second.folded) == ("left", True, "right", False)
+    assert (first.side, first.folded, second.side, second.folded) == ("left", True, "right", None)
     assert second.children[0].folded is True
 
 
@@ -251,21 +257,30 @@ def test_a_task_moved_by_hand_finds_its_entry_by_text() -> None:
     assert f'"{node_id([["Risks", 1], ["Foo", 1]])}": {{kind: "task", uuid: "{FOO_UUID}"' in mapfile.dump(mindmap)
 
 
-def test_a_task_renamed_by_hand_leaves_an_orphaned_link_that_is_reported() -> None:
-    """Foo renamed in a text editor: no task has its text, so its link is kept as an
-    orphan, reported, and written back under its uuid, which is then not reported again."""
+def test_a_task_renamed_by_hand_without_a_marker_leaves_an_unmatched_link() -> None:
+    """Foo renamed in a text editor, in a file without markers: no task has its text, so its
+    link is kept apart from those of deleted nodes, reported, and written back under its
+    uuid, marked as unmatched, so that it is read back as it was."""
     text = _fixture("tasks.ink").replace("[ ] Foo  due", "[ ] Fooo  due")
     mindmap, problems = mapfile.read(text)
     assert mindmap is not None
     assert _by_text(mindmap, "Fooo").task_link is None
-    assert [link.uuid for link in mindmap.orphan_tasks] == [FOO_UUID, DELETED_UUID]
+    assert [link.uuid for link in mindmap.unmatched_tasks] == [FOO_UUID]
+    assert [link.uuid for link in mindmap.orphan_tasks] == [DELETED_UUID]
     assert [(p.level, p.message) for p in problems] == [("warning", "the task entry for 'Foo' matches no task in the body")]
     assert problems[0].line == text.splitlines().index("===== ink:nodes") + 2
 
     dumped = mapfile.dump(mindmap)
     assert f'"{FOO_UUID}": {{kind: "task", uuid: "{FOO_UUID}"' in dumped
-    _, problems = mapfile.read(dumped)
-    assert problems == []
+    assert 'status: "pending", due: "2026-10-25", priority: "H", unmatched: "true"}' in dumped
+    reread, problems = mapfile.read(dumped)
+    assert reread is not None and len(problems) == 1
+    assert (reread.unmatched_tasks, reread.orphan_tasks) == (mindmap.unmatched_tasks, mindmap.orphan_tasks)
+    # Typed again, the task is the one it was.
+    restored, problems = mapfile.read(dumped.replace("[ ] Fooo", "[ ] Foo"))
+    assert restored is not None and not problems and not restored.unmatched_tasks
+    foo = _by_text(restored, "Foo")
+    assert foo.task_link == mindmap.unmatched_tasks[0] and foo.extra == {}
 
 
 def test_a_task_made_plain_by_hand_keeps_its_link() -> None:
@@ -289,7 +304,7 @@ def test_a_task_entry_with_no_uuid_is_reported_and_dropped() -> None:
 
 def test_a_header_keeps_its_comments_and_layout_when_the_tree_changes() -> None:
     """Only the body is different after a node is added."""
-    header = "===== ink:meta\nkind: mindmap\n# A comment\ncolors: {status: {blocked: red}}\n"
+    header = "===== ink:meta\nkind: mindmap\nmarkers: true\n# A comment\ncolors: {status: {blocked: red}}\n"
     mindmap, problems = mapfile.read(f"{header}===== ink:body\n- Project\n")
     assert mindmap is not None and not problems
     mindmap.root.children.append(Node(text="Goals"))
@@ -309,12 +324,12 @@ def test_an_empty_header_is_given_the_kind() -> None:
     """There is nothing in it to lose."""
     mindmap, _ = mapfile.read("===== ink:meta\n\n===== ink:body\n- Project\n")
     assert mindmap is not None
-    assert mapfile.dump(mindmap) == "===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n"
+    assert mapfile.dump(mindmap) == "===== ink:meta\nkind: mindmap\nmarkers: true\n===== ink:body\n- Project\n"
 
 
 def test_a_line_separator_inside_a_text_does_not_end_the_line() -> None:
     """U+2028 is a character like any other: one node, and no section opened after it."""
-    text = "===== ink:meta\nkind: mindmap\n===== ink:body\n- Project\n  - Foo\u2028===== ink:nodes\n"
+    text = "===== ink:meta\nkind: mindmap\nmarkers: true\n===== ink:body\n- Project\n  - Foo\u2028===== ink:nodes\n"
     mindmap, problems = mapfile.read(text)
     assert mindmap is not None and not problems
     assert [node.text for node in mindmap.root.children] == ["Foo\u2028===== ink:nodes"]

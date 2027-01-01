@@ -43,6 +43,7 @@ jiyuu path/to/map.ink                                # open a map; same as `jiyu
 jiyuu path/to/map.mm --theme solarized-dark          # in another colour theme
 jiyuu ink check path/to/map.ink                      # list problems; fails on an error
 jiyuu ink hash path/to/map.ink 'Goals/TODO#2'        # print a node's id, found by its path
+jiyuu ink maintenance path/to/map.ink                # update its ids after an edit by hand
 jiyuu export --mm path/to/map.ink path/to/map.mm     # write a Freeplane .mm file
 jiyuu task-sync path/to/map.ink                      # sync its tasks with taskwarrior
 ```
@@ -155,9 +156,9 @@ urgency taskwarrior gives a task due today with no priority, or the value set wi
 `task config jiyuu.urgent 12`. The window reads that value when it opens.
 
 A task is matched to its taskwarrior task through the `nodes` section of the map's file (see
-below). A task renamed or moved in a text editor is matched again if its text is unchanged;
-renamed by hand, it becomes a new task in taskwarrior at the next sync, and its old task is
-deleted. Renaming it in the window, or in taskwarrior, keeps the same task.
+below), so renaming or moving it keeps the same task, whether in the window, in taskwarrior or
+in a text editor. A task whose line was deleted in a text editor is not deleted in
+taskwarrior straight away: the window asks whether to delete it there or to keep it.
 
 ## The `.ink` format
 
@@ -168,12 +169,13 @@ is drawn on, which nodes are folded, and which taskwarrior task each task is kep
 ```
 ===== ink:meta
 kind: mindmap
+markers: true
 ===== ink:body
 - Project
-  - Goals
+  - Goals ^7be4
     - Foo
     - Bar
-  - Risks
+  - Risks ^32a2
 ===== ink:nodes
 "7be48fc73f0ebe9c": {side: "right", folded: "true"}
 "32a21dfedf2cf99c": {side: "left"}
@@ -199,8 +201,20 @@ with a backslash before the colon, `due\:soon`, so that they are not read as fie
 root cannot be a task.
 
 Each `nodes` line is keyed by an id computed from the node's text and the text of the nodes
-above it. Renaming or moving a node in a text editor changes its id, so its line no longer
-applies: the node opens unfolded, and its side is chosen again.
+above it. Renaming or moving a node in a text editor changes its id, so the line of each node
+that has one ends with a marker, `^7be4`: the start of its id when the file was saved. In a
+text editor:
+
+- Leave the marker at the end of the line, and change anything before it: the node stays
+  folded, on its side, and linked to its taskwarrior task. The marker can move with its line.
+- Type nothing after it. A file with text after a marker is not opened, and the line is named.
+- A new line needs no marker. Erase it from a line you copied.
+- A text that itself holds a word like `^7be4` goes in double quotes: `- "Foo ^7be4"`.
+
+jiyuu computes the ids and markers again when it saves the map. `jiyuu ink maintenance
+map.ink` does it without opening the window. Files saved by earlier versions have no markers;
+they open as they did, and get them at the next save. That save drops the comments in the
+`meta` section, if there are any. With `markers: false` there, a file never gets markers.
 
 `.ink` is a general format for plain text in named sections, read and written by the
 [inkfile](https://github.com/InkSpireEditor/inkfile) library and described in its
@@ -208,7 +222,7 @@ applies: the node opens unfolded, and its side is chosen again.
 jiyuu adds three things to it: `kind: mindmap` in the `meta` section, which tells a map apart
 from other `.ink` files; the indented list in the `body` section; and the `nodes` section.
 Other keys and sections are kept as they are. The `meta` section also keeps its comments and
-layout, unless jiyuu has to add a missing `kind` to it.
+layout, unless jiyuu has to add a missing `kind` or `markers` to it.
 
 ## Limitations
 

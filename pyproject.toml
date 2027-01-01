@@ -8,7 +8,7 @@ requires-python = ">=3.12,<4.0.0"
 dependencies = [
     "flet (>=1.0.4,<2.0.0)",
     "flet-desktop (>=1.0.4,<2.0.0)",
-    "inkfile @ git+https://github.com/InkSpireEditor/inkfile@v0.1.0",
+    "inkfile @ git+https://github.com/InkSpireEditor/inkfile@v0.2.0",
     "pyyaml (>=6.0.3,<7.0.0)",
     "defusedxml (>=0.7.1,<0.8.0)",
     "typer",

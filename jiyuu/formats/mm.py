@@ -81,7 +81,7 @@ def _read_node(element: Element, *, depth: int, warnings: list[str]) -> Node:
     `1`, since only a child of the root is drawn on a side of its own.
     """
     node = Node(text=_node_text(element, warnings))
-    node.folded = element.get("FOLDED") == "true"
+    node.folded = True if element.get("FOLDED") == "true" else None
 
     if depth == 1:
         position = element.get("POSITION")

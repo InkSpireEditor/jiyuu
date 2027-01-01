@@ -133,11 +133,12 @@ def test_open_writes_the_map_as_ink_beside_it(monkeypatch: pytest.MonkeyPatch, t
     assert path.with_suffix(".ink").read_text(encoding="utf-8") == (
         "===== ink:meta\n"
         "kind: mindmap\n"
+        "markers: true\n"
         "===== ink:body\n"
         "- Project\n"
-        "  - Goals\n"
+        "  - Goals ^7be4\n"
         "    - I/O\n"
-        "  - Risks\n"
+        "  - Risks ^32a2\n"
         "    - Flet performance\n"
         "===== ink:nodes\n"
         '"7be48fc73f0ebe9c": {side: "right"}\n'
@@ -523,4 +524,56 @@ def test_task_sync_with_the_real_taskwarrior(tmp_path: Path) -> None:
     assert [(task["description"], task["project"]) for task in pending] == [("Foo", "tasks.Goals")]
     tw.run([pending[0]["uuid"], "done"])
     assert runner.invoke(app, ["task-sync", str(path)]).exit_code == 0
-    assert "    - [x] Foo  due:2026-10-25 priority:H\n" in path.read_text(encoding="utf-8")
+    assert "    - [x] Foo  due:2026-10-25 priority:H ^0026\n" in path.read_text(encoding="utf-8")
+
+
+def test_ink_maintenance_writes_the_ids_and_markers_again_once(tmp_path: Path) -> None:
+    """A file from before markers gets them; after an edit by hand they are those of the new
+    texts; and a file already up to date is not written."""
+    path = tmp_path / "folded.ink"
+    shutil.copyfile(Path(__file__).parent / "data" / "ink" / "folded.ink", path)
+    result = runner.invoke(app, ["ink", "maintenance", str(path)])
+    assert (result.exit_code, result.stdout) == (0, f"{path}: written\n")
+    marked = (Path(__file__).parent / "data" / "ink" / "marked-folded.ink").read_text(encoding="utf-8")
+    assert path.read_text(encoding="utf-8") == marked
+
+    path.write_text(marked.replace("- Goals ^7be4", "- Main goals ^7be4"), encoding="utf-8")
+    assert runner.invoke(app, ["ink", "maintenance", str(path)]).exit_code == 0
+    written = path.read_bytes()
+    assert b"- Main goals ^943f\n" in written and b'"943fbf07182b43c3": {side: "right", folded: "true"}' in written
+
+    before = path.stat()
+    result = runner.invoke(app, ["ink", "maintenance", str(path)])
+    assert (result.exit_code, result.stdout) == (0, f"{path}: nothing to change\n")
+    assert (path.stat().st_mtime_ns, path.stat().st_ino) == (before.st_mtime_ns, before.st_ino)
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("===== ink:meta\nmarkers: true\n===== ink:body\n- Project\n  - Goals ^7be4 x\n", ":5: error: there is text after"),
+        ("- Project\n- Goals\n", ":2: error: a second top-level line"),
+    ],
+)
+def test_ink_maintenance_refuses_a_file_with_an_error(tmp_path: Path, text: str, message: str) -> None:
+    path = tmp_path / "map.ink"
+    path.write_text(text, encoding="utf-8")
+    result = runner.invoke(app, ["ink", "maintenance", str(path)])
+    assert result.exit_code == 1 and message in result.stderr
+    assert path.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.skipif(shutil.which("task") is None, reason="needs taskwarrior's task command")
+def test_task_sync_says_which_tasks_it_leaves_alone(tmp_path: Path) -> None:
+    """A task removed by hand from a synced file stays in taskwarrior, and in the file."""
+    path = tmp_path / "tasks.ink"
+    path.write_text(TASKS_MAP, encoding="utf-8")
+    assert runner.invoke(app, ["task-sync", str(path)]).exit_code == 0
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join(line for line in lines if "] Foo" not in line), encoding="utf-8")
+    for _ in range(2):
+        result = runner.invoke(app, ["task-sync", str(path)])
+        assert result.exit_code == 0 and "0 deleted in taskwarrior" in result.stdout
+        assert "1 task is no longer in the map" in result.stderr
+    statuses = {task["description"]: task["status"] for task in json.loads(Taskwarrior().run(["project:tasks", "export"]))}
+    assert statuses["Foo"] == "pending"

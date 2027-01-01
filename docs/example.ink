@@ -1,26 +1,27 @@
 ===== ink:meta
 kind: mindmap
+markers: true
 ===== ink:body
 - jiyuu
-  - Your maps
+  - Your maps ^9f7d
     - .ink: plain text you can edit anywhere
     - .mm: FreeMind and Freeplane maps
     - Export back to .mm
-  - Editing
+  - Editing ^552e
     - Add, rename, delete
     - Move nodes up, down and across
     - Undo and redo
     - Saved as you go
-  - Viewing
+  - Viewing ^eab5
     - Pan and zoom
     - Fold any branch
-    - Colour themes
+    - Colour themes ^2219
       - tokyonight-night
       - nord
       - nord-frost
       - nord-aurora
       - solarized-dark
-  - Keyboard first
+  - Keyboard first ^20f8
     - Arrow keys to move around
     - F2, or just start typing
     - Escape: back to the root
