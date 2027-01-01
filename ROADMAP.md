@@ -2897,6 +2897,18 @@ be delivered alone.
 - As built: a control character, which XML does not allow, is left out of an export; one in a
   node's text made the exported file unreadable before.
 
+### Step 34: Release 1.2.0
+
+- [ ] Status: `in progress`
+- Depends on: 26 to 33.
+- Tasks:
+  - [x] `uv version 1.2.0`: `pyproject.toml` and `uv.lock`.
+  - [ ] Annotated tag `v1.2` (`git tag -a v1.2 -m "jiyuu 1.2.0"`) on the user's commit of
+        this version.
+- Tests:
+  - [x] `jiyuu version` prints `1.2.0` (`tests/test_cli.py`).
+- Done when: the three gates pass, and the tag is pushed.
+
 ## Later (not scheduled)
 
 Search across nodes; notes, icons, colours, and links between arbitrary nodes (each needs
