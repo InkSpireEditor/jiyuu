@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from jiyuu.coloring import COLOR_NAMES
 from jiyuu.theme import (
     DEFAULT_THEME,
     Colors,
@@ -56,7 +57,9 @@ def test_every_bundled_theme_is_readable(name: str) -> None:
     theme = load_theme(name)
     pairs = [("root", theme.root), ("selection", theme.selection), ("task_done", theme.task_done), ("urgent", theme.urgent)] + [
         (f"levels[{i}]", level) for i, level in enumerate(theme.levels)
-    ]
+    ] + [(f"named {color}", pair) for color, pair in theme.named.items()]
+    assert tuple(theme.named) == COLOR_NAMES
+    assert len({pair.background for pair in theme.named.values()}) == len(COLOR_NAMES)
     for label, pair in pairs:
         ratio = contrast_ratio(pair.text, pair.background)
         assert ratio >= CONTRAST_FLOOR, f"{name} {label}: {ratio:.2f}"
@@ -96,10 +99,13 @@ def test_contrast_ratio_of_known_pairs() -> None:
         (VALID.replace('"#000000"', "#000000", 1), "not a \"#rrggbb\" colour"),
         (VALID.replace('canvas: "#000000"', 'canvas: "black"'), "not a \"#rrggbb\" colour"),
         (VALID.split("levels:", maxsplit=1)[0] + "levels: []\n", "non-empty list"),
+        (VALID + "named: red\n", "'named' must be a mapping"),
+        (VALID + 'named: {pink: {text: "#000000", background: "#ffffff"}}\n', "'pink', not one of red, orange"),
+        (VALID + 'named: {red: "#ff0000"}\n', "'red' must be a mapping"),
         ("- just\n- a list\n", "YAML mapping"),
         (VALID.replace('root: {text: "#ffffff", background: "#000000"}', 'root: "#000000"'), "mapping"),
     ],
-    ids=["missing key", "missing task_done", "unquoted colour", "named colour", "empty levels", "not a mapping", "pair not a mapping"],
+    ids=["missing key", "missing task_done", "unquoted colour", "named colour", "empty levels", "named not a mapping", "unknown name", "named colour not a pair", "not a mapping", "pair not a mapping"],
 )
 def test_an_unusable_theme_file_is_refused_with_its_reason(
     tmp_path: Path, text: str, expected: str
@@ -119,3 +125,11 @@ def test_invalid_yaml_is_refused(tmp_path: Path) -> None:
     """A file that is not YAML at all raises `ThemeError`, not a raw parser error."""
     with pytest.raises(ThemeError, match="not valid YAML"):
         load_theme(_write(tmp_path, "levels: [unclosed\n"))
+
+
+def test_named_colours_a_theme_leaves_out_come_from_the_default_theme(tmp_path: Path) -> None:
+    """All of them in a theme file written before they existed."""
+    default = load_theme(DEFAULT_THEME).named
+    assert load_theme(_write(tmp_path, VALID)).named == default
+    own = load_theme(_write(tmp_path, VALID + 'named: {red: {text: "#ffffff", background: "#cc0000"}}\n')).named
+    assert own == {**default, "red": Colors("#ffffff", "#cc0000")}

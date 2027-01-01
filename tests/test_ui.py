@@ -14,7 +14,7 @@ import pytest
 
 from jiyuu.document import Document, open_document
 from jiyuu.formats import mapfile, mm
-from jiyuu.layout import CHECKBOX, CHECKBOX_DONE, LayoutSettings, Plane, Rect, layout
+from jiyuu.layout import CHECKBOX, CHECKBOX_DONE, LayoutSettings, Plane, Rect, layout, node_label
 from jiyuu.measure import FixedMeasurer
 from jiyuu import tasksync
 from jiyuu.model import MindMap, Node, Task, TaskLink
@@ -411,7 +411,7 @@ def _submit(window: MapWindow, text: str) -> None:
 
 
 def _fill_of(window: MapWindow, node: Node) -> cv.Rect:
-    return _box(window.drawing, node.text)[0]
+    return _box(window.drawing, node_label(node, window.settings))[0]
 
 
 def _colour_of(window: MapWindow, node: Node) -> str | None:
@@ -1770,3 +1770,58 @@ def test_ctrl_h_hides_and_shows_attributes_without_changing_the_map(tmp_path: Pa
     _press_with(window, ["Control Left"], "H")
     assert "Goals · status: draft" in _labels(window) and window.rects[goals].width == width
     assert (window.editor.version, window.saving.doc.dirty) == (version, dirty)
+
+
+def _coloured_window(tmp_path: Path) -> tuple[MapWindow, Node, Path]:
+    """A window on a map whose rules draw `status: blocked` red, with the node Foo."""
+    path = tmp_path / "map.ink"
+    header = "===== ink:meta\nkind: mindmap\ncolors:\n  status: {blocked: red}\n===== ink:body\n"
+    path.write_text(header + "- Project\n  - Foo\n    - Bar\n", encoding="utf-8")
+    doc, _ = open_document(path)
+    assert doc is not None
+    window = MapWindow(cast(ft.Page, _Page()), doc, THEME)
+    window.control()
+    window.redraw()
+    return window, window.mindmap.root.children[0], path
+
+
+def test_a_node_takes_the_colour_of_its_rule_at_once_and_loses_it_on_undo(tmp_path: Path) -> None:
+    """Not its child, and also while attributes are hidden."""
+    window, foo, _ = _coloured_window(tmp_path)
+    plain, red = THEME.levels[0].background, THEME.named["red"].background
+    assert _colour_of(window, foo) == plain
+    _type(_attributes_dialog(window, foo), ("status", "blocked"))
+    assert window.node_dialog is not None
+    _click_button(window.node_dialog.dialog, "Save")
+    assert _colour_of(window, foo) == THEME.selection.background
+    window.select(window.mindmap.root)
+    assert _colour_of(window, foo) == red and _colour_of(window, foo.children[0]) == THEME.levels[1].background
+    _press_with(window, ["Control Left"], "H")
+    assert _colour_of(window, foo) == red
+    window.undo()
+    window.select(window.mindmap.root)
+    assert _colour_of(window, foo) == plain
+
+
+def test_selection_done_and_urgent_come_before_a_rule(tmp_path: Path) -> None:
+    window, foo, _ = _coloured_window(tmp_path)
+    foo.attributes = {"status": "blocked"}
+    foo.task = Task()
+    window.drawing.urgent = {foo}
+    window.redraw()
+    assert _colour_of(window, foo) == THEME.urgent.background
+    foo.task = Task(done=True)
+    window.redraw()
+    assert _colour_of(window, foo) == THEME.task_done.background
+    window.select(foo)
+    assert _colour_of(window, foo) == THEME.selection.background
+
+
+def test_rules_changed_in_the_file_apply_when_it_is_read_again(tmp_path: Path) -> None:
+    window, foo, path = _coloured_window(tmp_path)
+    foo.attributes = {"status": "blocked"}
+    text = path.read_text(encoding="utf-8").replace("blocked: red", "blocked: green")
+    mindmap, _ = mapfile.read(text.replace("- Foo", "- Foo  {status: blocked}"))
+    assert mindmap is not None
+    window.show_map(mindmap)
+    assert _colour_of(window, mindmap.root.children[0]) == THEME.named["green"].background

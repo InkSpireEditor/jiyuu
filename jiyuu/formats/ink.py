@@ -35,6 +35,8 @@ from inkfile import (
 )
 from inkfile import check as check_file
 
+from ..coloring import COLORS_KEY, read_rules
+
 __all__ = [
     "ERROR",
     "KIND",
@@ -81,7 +83,12 @@ def _check_kind(value: object) -> list[tuple[str, str]]:
     return [(WARNING, f"ink:meta says kind: {value}, not {KIND}; read as a map anyway")]
 
 
+def _check_colors(value: object) -> list[tuple[str, str]]:
+    """A warning for each part of a file's `colors` that is not a rule."""
+    return [(WARNING, f"ink:meta: {message}") for message in read_rules(value)[1]]
+
+
 def check(text: str) -> list[Problem]:
     """Everything wrong with `text`'s sections and header, in line order. A header key
     jiyuu does not read is not reported."""
-    return check_file(text, sections=(SECTION_NODES,), keys={KIND_KEY: _check_kind})
+    return check_file(text, sections=(SECTION_NODES,), keys={KIND_KEY: _check_kind, COLORS_KEY: _check_colors})

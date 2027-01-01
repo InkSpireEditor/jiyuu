@@ -220,6 +220,25 @@ text editor does not change the node's id. Braces that do not hold such a list, 
 backslash, `- Foo \{a: b}`. A file from an earlier version in which a text ends this way is now
 read as having attributes.
 
+A map can colour its nodes by their attributes, with rules under `colors` in its `ink:meta`:
+for an attribute, a colour for each value.
+
+```
+===== ink:meta
+kind: mindmap
+colors:
+  status: {blocked: red, draft: orange, ready: green}
+  owner: {Jane Doe: blue}
+```
+
+The colours are `red`, `orange`, `yellow`, `green`, `blue` and `purple`, and each theme has its
+own shade of them. Names and values must match exactly, and a value is compared whole. If
+several rules match a node, the attribute listed first decides. A rule colours that node and
+not its children; the selected node, done tasks and urgent tasks keep their own colours. The
+rules are written in a text editor, and an open window applies them when it reads the file
+again. A name or value such as `12`, `true` or `2026-10-25` must be in double quotes there.
+`jiyuu ink check` reports a rule that cannot be used, and the others still apply.
+
 Each `nodes` line is keyed by an id computed from the node's text and the text of the nodes
 above it. Renaming or moving a node in a text editor changes its id, so the line of each node
 that has one ends with a marker, `^7be4`: the start of its id when the file was saved. In a

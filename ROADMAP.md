@@ -2867,16 +2867,20 @@ be delivered alone.
 
 ### Step 32: Node colours chosen by attributes
 
-- [ ] Status: `todo`
+- [ ] Status: `in progress`
 - Depends on: 31.
 - The issue's "Colours". `colors` is declared to `ink.check` like `kind`, so a warning is on
   the line of the `colors` key, and its message names the rule. The header's text is kept while
   its values are the same, so the rules keep their comments and layout.
 - Tasks:
-  - [ ] A module without Flet: the rules from `MindMap.meta`, and a node's colour name.
-  - [ ] `theme.py`: `named`; the six pairs in every bundled theme, and the themes' README.
-  - [ ] `ui/canvas.py`: the precedence; README, `docs/example.ink`.
+  - [x] A module without Flet: the rules from `MindMap.meta`, and a node's colour name.
+  - [x] `theme.py`: `named`; the six pairs in every bundled theme, and the themes' README.
+  - [x] `ui/canvas.py`: the precedence; README, `docs/example.ink`.
 - Tests: the issue's "Colours"; the contrast of every `named` pair.
+- As built: `jiyuu/coloring.py`. A header without `kind` or `markers` gets a line for each at
+  its end, where adding them used to write the whole header again and lose its comments. In
+  some themes a named colour is also the colour of a depth, as both come from one palette. An
+  unknown name under a theme's `named` makes the theme file unusable, like any other mistake.
 - Done when: the three gates pass, and the user has seen the colours in each bundled theme.
 
 ### Step 33: Attributes in Freeplane `.mm` files

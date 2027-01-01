@@ -45,7 +45,8 @@ Every change, folds included, is saved to the map's file shortly after it is mad
 `jiyuu.ui.saving`). The File menu above the map exports it to other formats (see
 `jiyuu.ui.export`). The map's tasks are synced with taskwarrior after each save and every
 minute (see `jiyuu.ui.tasks`); a task taskwarrior finds urgent is drawn in the theme's
-urgent colours. When the map's file is changed by something else while the window has no
+urgent colours. A node is drawn in another colour than its depth's when a rule in the map
+says so for one of its attributes (see `jiyuu.coloring`). When the map's file is changed by something else while the window has no
 unsaved change, and no text field, task dialog or attributes dialog is open, the file is read again without
 asking, and the node selected stays selected if it is still there.
 
@@ -94,6 +95,7 @@ from typing import cast
 import flet as ft
 
 from .. import tasksync
+from ..coloring import COLORS_KEY, read_rules
 from ..document import Document
 from ..editing import Editor
 from ..layout import LayoutSettings, Plane, Rect, checkbox_right, layout, node_label
@@ -278,6 +280,7 @@ class MapWindow:
         #: The map's drawing surface. Its `left`, `top` and `scale` are the view.
         self.surface = ft.Stack(controls=[self.layer])
         self.drawing = MapDrawing(theme, self.settings)
+        self.drawing.rules, _ = read_rules(mindmap.meta.get(COLORS_KEY))
         #: The task dialog or attributes dialog shown, if any.
         self.node_dialog: TaskDialog | AttributesDialog | None = None
         self.saving = Saving(
@@ -475,6 +478,7 @@ class MapWindow:
         same = (node for node in walk(mindmap.root) if node_id(path_of(node, mindmap.root)) == selected_id)
         self.selected = next(same, mindmap.root) if selected_id is not None else mindmap.root
         self.drawing.urgent = set()
+        self.drawing.rules, _ = read_rules(mindmap.meta.get(COLORS_KEY))
         self.redraw()
         self.page.update(self.layer, self.surface)
         self._ask_unmatched()

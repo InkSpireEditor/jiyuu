@@ -1,6 +1,8 @@
 ===== ink:meta
 kind: mindmap
 markers: true
+colors:
+  status: {new: green}
 ===== ink:body
 - jiyuu
   - Your maps ^9f7d
@@ -11,6 +13,7 @@ markers: true
     - Add, rename, delete
     - Move nodes up, down and across
     - Undo and redo
+    - Attributes of your own  {status: new}
     - Saved as you go
   - Viewing ^eab5
     - Pan and zoom
